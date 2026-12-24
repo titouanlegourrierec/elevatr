@@ -16,11 +16,13 @@ To render 3D views, install the optional dependencies too:
 
     pip install "elevatr[3d]"
 
-To convert rasters to xarray:
+Other optional dependencies add more features:
 
 .. code-block:: bash
 
-    pip install "elevatr[xarray]"
+    pip install "elevatr[3d,jupyter]"  # interactive 3D views in Jupyter
+    pip install "elevatr[3d,video]"    # videos turning around the 3D model
+    pip install "elevatr[xarray]"      # conversion to xarray
 
 ----
 

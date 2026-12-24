@@ -34,7 +34,14 @@ from ._geometry import geometry_bounds, polygons, to_geometry, transform_geometr
 from ._logging import report
 from ._mesh import build_mesh, write_obj
 from ._raster_ops import default_nodata, reproject_data
-from ._render3d import check_3d_dependencies, download_basemap, render_mesh
+from ._render3d import (
+    VIDEO_SUFFIXES,
+    animate_mesh,
+    check_3d_dependencies,
+    download_basemap,
+    render_mesh,
+    show_interactive,
+)
 from ._terrain import aspect as terrain_aspect
 from ._terrain import gradient
 from ._terrain import hillshade as terrain_hillshade
@@ -788,6 +795,40 @@ class Raster:
             self._elevation(clip_zero=False), dims=("y", "x"), coords=coords, attrs=attrs, name="elevation"
         )
 
+    def _prepare_3d(  # pragma: no cover - needs network access
+        self,
+        *,
+        clip_zero: bool,
+        zscale: float,
+        solid: bool,
+        basemap_quality: str | int,
+        cache_folder: str | Path | None,
+        verbose: bool,
+    ) -> tuple[Path, Path, Path]:
+        """Download the satellite image and write the textured 3D model, both cached; return them and the folder."""
+        check_3d_dependencies()
+        folder = resolve_cache_folder(cache_folder).resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+
+        raster = self if self.crs is not None and CRS.from_user_input(self.crs) == _WEB_MERCATOR else self.copy()
+        raster.reproject(_WEB_MERCATOR)
+        bounds = raster.bounds
+        if bounds is None:
+            msg = "The raster has no transform: it cannot be displayed in 3D."
+            raise ValueError(msg)
+
+        basemap_path = folder / f"basemap_{_short_hash(bounds, basemap_quality)}.png"
+        if not basemap_path.exists():
+            report("Downloading basemap image...", verbose=verbose)
+            download_basemap(bounds, basemap_path, zoom=basemap_quality)
+
+        fingerprint = _short_hash(raster.data.tobytes(), raster.data.shape, raster.transform, raster.nodata)
+        obj_path = folder / f"raster_{_short_hash(fingerprint, clip_zero, zscale, solid, basemap_path.name)}.obj"
+        if not obj_path.exists():
+            report("Generating 3D model...", verbose=verbose)
+            raster.to_obj(obj_path, clip_zero=clip_zero, zscale=zscale, solid=solid, texture_path=basemap_path)
+        return obj_path, basemap_path, folder
+
     def show_3d(  # pragma: no cover - needs network access and an OpenGL context
         self,
         *,
@@ -804,6 +845,8 @@ class Raster:
         file_path: str | Path | None = None,
         cache_folder: str | Path | None = None,
         show: bool = True,
+        interactive: bool = False,
+        jupyter_backend: str | None = None,
         verbose: bool = True,
     ) -> Path:
         """
@@ -827,37 +870,44 @@ class Raster:
             cache_folder (str | Path | None, optional): Folder for the satellite image, the 3D model and the render,
                 by default ``settings.cache_folder``.
             show (bool, optional): Whether to display the rendered image, by default True.
+            interactive (bool, optional): Open the model in an interactive view instead of rendering an image: a
+                window, or a widget in Jupyter, where the mouse turns and zooms the camera. By default False.
+            jupyter_backend (str | None, optional): With ``interactive=True`` in Jupyter, the PyVista backend:
+                ``"trame"`` for a fully interactive widget (``pip install 'elevatr[jupyter]'``), ``"html"`` for a
+                standalone page, or ``"static"`` for an image. None uses PyVista's default.
             verbose (bool, optional): Whether to print progress messages, by default True.
 
         Returns:
-            Path: The rendered image, in the cache folder.
+            Path: The rendered image, in the cache folder; with ``interactive=True``, the 3D model (OBJ file).
 
         Notes:
             The satellite image, the 3D model and the render are cached, under names derived from the raster data
             and the parameters: rendering the same raster again with other camera settings is fast.
 
+        Examples:
+            >>> raster.show_3d(zscale=1.5, phi=35, theta=60)
+            >>> raster.show_3d(interactive=True, jupyter_backend="trame")  # in a notebook
+
         """
-        check_3d_dependencies()
-        folder = resolve_cache_folder(cache_folder).resolve()
-        folder.mkdir(parents=True, exist_ok=True)
-
-        raster = self if self.crs is not None and CRS.from_user_input(self.crs) == _WEB_MERCATOR else self.copy()
-        raster.reproject(_WEB_MERCATOR)
-        bounds = raster.bounds
-        if bounds is None:
-            msg = "The raster has no transform: it cannot be displayed in 3D."
-            raise ValueError(msg)
-
-        basemap_path = folder / f"basemap_{_short_hash(bounds, basemap_quality)}.png"
-        if not basemap_path.exists():
-            report("Downloading basemap image...", verbose=verbose)
-            download_basemap(bounds, basemap_path, zoom=basemap_quality)
-
-        fingerprint = _short_hash(raster.data.tobytes(), raster.data.shape, raster.transform, raster.nodata)
-        obj_path = folder / f"raster_{_short_hash(fingerprint, clip_zero, zscale, solid, basemap_path.name)}.obj"
-        if not obj_path.exists():
-            report("Generating 3D model...", verbose=verbose)
-            raster.to_obj(obj_path, clip_zero=clip_zero, zscale=zscale, solid=solid, texture_path=basemap_path)
+        obj_path, basemap_path, folder = self._prepare_3d(
+            clip_zero=clip_zero,
+            zscale=zscale,
+            solid=solid,
+            basemap_quality=basemap_quality,
+            cache_folder=cache_folder,
+            verbose=verbose,
+        )
+        if interactive:
+            show_interactive(
+                obj_path,
+                basemap_path,
+                phi=phi,
+                theta=theta,
+                zoom=zoom,
+                light_intensity=light_intensity,
+                jupyter_backend=jupyter_backend,
+            )
+            return obj_path
 
         render_params = (phi, theta, zoom, light_intensity, transparent_background, render_quality)
         render_path = folder / f"render_{_short_hash(obj_path.name, *render_params)}.png"
@@ -885,6 +935,90 @@ class Raster:
             fig.tight_layout()
             plt.show()
         return render_path
+
+    def animate_3d(
+        self,
+        file_path: str | Path,
+        *,
+        frames: int = 120,
+        fps: int = 30,
+        size: tuple[int, int] = (1280, 720),
+        clip_zero: bool = False,
+        zscale: float = 1.0,
+        solid: bool = False,
+        basemap_quality: str | int = "auto",
+        phi: float = 30,
+        theta: float = 0,
+        zoom: float = 1,
+        light_intensity: float = 0.5,
+        cache_folder: str | Path | None = None,
+        verbose: bool = True,
+    ) -> Path:
+        """
+        Write a video of the camera turning once around the 3D model, draped with a satellite image.
+
+        Requires the optional dependencies ``pip install 'elevatr[3d,video]'``.
+
+        Args:
+            file_path (str | Path): The video to write: ``.gif`` or ``.mp4``.
+            frames (int, optional): Number of images of the turn, by default 120.
+            fps (int, optional): Images per second, by default 30: the default video lasts 4 seconds.
+            size (tuple[int, int], optional): Width and height of the video, in pixels, by default (1280, 720).
+                MP4 sizes are rounded down to multiples of 16, as video codecs expect.
+            clip_zero (bool, optional): Whether to set values below 0 (sea) to 0, by default False.
+            zscale (float, optional): Vertical exaggeration, by default 1.0.
+            solid (bool, optional): Whether to add walls and a base below the surface, by default False.
+            basemap_quality (str | int, optional): Zoom level of the satellite image, or ``"auto"``.
+            phi (float, optional): Elevation angle of the camera, in degrees, by default 30.
+            theta (float, optional): Azimuth of the camera at the start, in degrees, by default 0.
+            zoom (float, optional): Zoom of the camera, by default 1.
+            light_intensity (float, optional): Intensity of the light, by default 0.5.
+            cache_folder (str | Path | None, optional): Folder for the satellite image and the 3D model, by default
+                ``settings.cache_folder``.
+            verbose (bool, optional): Whether to print progress messages, by default True.
+
+        Returns:
+            Path: The video.
+
+        Raises:
+            ValueError: If the file is not a GIF or MP4, or if ``frames``, ``fps`` or ``size`` are not positive.
+            ImportError: If the optional dependencies are missing.
+
+        Examples:
+            >>> raster.animate_3d("mont_blanc.mp4", zscale=1.5, phi=35)
+
+        """
+        file_path = Path(file_path)
+        if file_path.suffix.lower() not in VIDEO_SUFFIXES:
+            msg = f"The video must be a {' or '.join(VIDEO_SUFFIXES)} file, got {file_path.name!r}."
+            raise ValueError(msg)
+        for name, value in (("frames", frames), ("fps", fps), ("width", size[0]), ("height", size[1])):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                msg = f"{name} must be a positive integer, got {value!r}."
+                raise ValueError(msg)
+
+        obj_path, basemap_path, _ = self._prepare_3d(  # pragma: no cover - needs network access
+            clip_zero=clip_zero,
+            zscale=zscale,
+            solid=solid,
+            basemap_quality=basemap_quality,
+            cache_folder=cache_folder,
+            verbose=verbose,
+        )
+        report("Rendering the video...", verbose=verbose)  # pragma: no cover
+        animate_mesh(  # pragma: no cover - needs an OpenGL context
+            obj_path,
+            basemap_path,
+            file_path,
+            phi=phi,
+            theta=theta,
+            zoom=zoom,
+            light_intensity=light_intensity,
+            frames=frames,
+            fps=fps,
+            window_size=(size[0], size[1]),
+        )
+        return file_path  # pragma: no cover
 
     @staticmethod
     def quit(*, cache_folder: str | Path | None = None) -> None:

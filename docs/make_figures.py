@@ -150,6 +150,13 @@ def stl() -> None:
     plotter.close()
 
 
+@figure
+def rotation() -> None:
+    """Write a small video of the camera turning around the Mont Blanc massif."""
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=10, verbose=False)
+    raster.animate_3d(OUTPUT / "rotation.gif", frames=36, fps=12, size=(360, 225), zscale=1.5, zoom=1.6, verbose=False)
+
+
 def main(names: list[str]) -> None:
     """Generate the figures given on the command line, or all of them."""
     OUTPUT.mkdir(parents=True, exist_ok=True)

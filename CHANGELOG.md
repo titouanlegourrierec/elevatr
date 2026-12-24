@@ -79,6 +79,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Raster.to_glb()` writes a binary glTF model with vertex colors from a colormap, for the web, Blender or game engines.
 - `Raster.to_tif(cog=True)` writes a Cloud Optimized GeoTIFF.
 - `Raster.to_xarray()` converts the raster to an `xarray.DataArray` with its CRS, with the new `xarray` extra.
+- `Raster.show_3d(interactive=True)` opens the 3D model in an interactive window, or a widget in Jupyter, with the
+  new `jupyter` extra.
+- `Raster.animate_3d()` writes a GIF or MP4 video of the camera turning around the 3D model, with the new `video`
+  extra.
 - `get_elev_raster(..., source="copernicus")` reads the Copernicus DEM GLO-30 (or GLO-90 with `"copernicus-90"`),
   a homogeneous global surface model. Only the needed part of each tile is read over HTTP.
 - `get_elev_raster(..., resolution=30)` picks the zoom level from the wanted size of a pixel, in meters, and

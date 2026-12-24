@@ -322,3 +322,37 @@ understands. It needs the ``xarray`` extra: ``pip install "elevatr[xarray]"``.
     data = raster.to_xarray()
     print(data.rio.crs)
     data.where(data > 3000).plot(cmap="magma")  # the areas above 3000 m
+
+----
+
+3D views and videos
+-------------------
+
+Interactive 3D in Jupyter
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With :guilabel:`interactive=True`, :meth:`Raster.show_3d <elevatr.Raster.show_3d>` opens the model draped with its
+satellite image in a view where the mouse turns, moves and zooms the camera: a window in a script, a widget in Jupyter.
+The ``"trame"`` backend needs ``pip install "elevatr[3d,jupyter]"``; ``"html"`` makes a page that works without a
+running Python server, such as on a notebook viewer.
+
+.. code-block:: python
+
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=10)
+    raster.show_3d(interactive=True, jupyter_backend="trame", zscale=1.5)
+
+Turning video
+~~~~~~~~~~~~~
+
+:meth:`Raster.animate_3d <elevatr.Raster.animate_3d>` writes a GIF or MP4 video of the camera turning once around the
+model. It needs ``pip install "elevatr[3d,video]"``.
+
+.. code-block:: python
+
+    raster.animate_3d("mont_blanc.mp4", zscale=1.5, zoom=1.6)  # 4 seconds in 1280 x 720
+    raster.animate_3d("mont_blanc.gif", frames=60, fps=15, size=(480, 300), zscale=1.5, zoom=1.6)
+
+.. image:: _static/examples/rotation.gif
+    :width: 360
+    :align: center
+    :alt: The Mont Blanc massif turning
