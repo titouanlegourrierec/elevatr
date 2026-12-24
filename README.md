@@ -69,6 +69,12 @@ To install `elevatr`, run the following command:
 pip install elevatr
 ```
 
+To render 3D views, install the optional dependencies too:
+
+```bash
+pip install "elevatr[3d]"
+```
+
 <!---------------------------------------------->
 
 ## 🛠️ How To Use
@@ -92,6 +98,10 @@ raster = elv.get_elev_raster(locations=bbx, zoom=zoom)
 
 > **📝 Note:**
 > Please choose the zoom level incrementally, a high level of zoom on a large area can take a lot of time and memory.
+> Downloads estimated above 1 GB ask for confirmation first (see `elv.settings`).
+
+Tiles are downloaded in parallel and cached in the user cache folder of your system. Set `delete_cache=False` to keep
+them for later calls, and call `elv.clear_cache()` to delete them.
 
 ### 🖼️ Display the elevation data:
 
@@ -134,6 +144,14 @@ raster.to_tif("elevation.tif")
 ```
 
 Save your elevation data to a TIFF file for further use! 🗂️✨
+
+### 🖨️ Export a 3D Model
+
+```python
+raster.to_obj("elevation.obj", zscale=2, solid=True)
+```
+
+Open it in Blender, or 3D print it! 🧱
 
 <!---------------------------------------------->
 

@@ -10,6 +10,12 @@ First things first: install the latest version of :kbd:`elevatr` using the comma
 
     pip install elevatr
 
+To render 3D views, install the optional dependencies too:
+
+.. code-block:: bash
+
+    pip install "elevatr[3d]"
+
 ----
 
 1. Downloading Raster Elevation Data ⬇️
@@ -31,15 +37,24 @@ Let’s dive into a simple example of how to download raster elevation data with
     # You can choose the crs of the output raster
     raster = elv.get_elev_raster(locations=bbx, zoom=zoom, crs="EPSG:3857")
 
-Advanced Options
+Tiles are downloaded in parallel and stored in a cache folder (by default the user cache folder of your
+operating system, such as ``~/.cache/elevatr`` on Linux). Use these parameters to manage it:
 
-Need to manage cache efficiently? Use these handy parameters:
+* :guilabel:`cache_folder` : Specify where to store the tiles.
 
-* :guilabel:`cache_folder` : Specify where to store cache files.
+* :guilabel:`use_cache` : Reuse the tiles already in the cache folder.
 
-* :guilabel:`use_cache` : Decide if existing cache should be reused.
+* :guilabel:`delete_cache` : Delete the tiles downloaded by the call once the raster is built (the default). Set it to
+  :guilabel:`False` to keep them for later calls. Files that were already in the folder are never deleted.
 
-* :guilabel:`delete_cache` : Clean up cache after use.
+Global settings, such as the default cache folder or the number of parallel downloads, live in
+:guilabel:`elevatr.settings`:
+
+.. code-block:: python
+
+    elv.settings.cache_folder = "/data/elevatr-cache"
+    elv.settings.max_workers = 16
+    elv.settings.ask_confirmation = False  # do not ask before downloads larger than 1 GB
 
 For more details, check out the `full documentation <documentation.html>`_.
 
@@ -67,7 +82,7 @@ And here’s an example of what you might see:
 
 .. note::
 
-   You can customize the visualization by setting the :guilabel:`show_extras` parameter to :guilabel:`False` to remove any additional visual elements. Additionally, you can save the generated image by specifying a file path using the :guilabel:`file_path` parameter.
+   You can customize the visualization by setting the :guilabel:`show_extras` parameter to :guilabel:`False` to remove any additional visual elements. Additionally, you can save the generated image by specifying a file path using the :guilabel:`file_path` parameter. :guilabel:`show` returns the matplotlib axes, and accepts an :guilabel:`ax` parameter to draw in your own figure.
 
 Converting the Raster to a NumPy Array
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -77,6 +92,9 @@ Need the data in array format for further processing? It’s just as easy:
 .. code-block:: python
 
     raster_array = raster.to_numpy()
+
+    # Missing pixels (nodata) can be masked:
+    masked_array = raster.to_numpy(masked=True)
 
 Sample output:
 
@@ -106,11 +124,14 @@ Need to reproject your raster data? No problem! Here’s how you can do it:
 
 .. note::
 
-   This method updates the class attributes in place. The original raster data is overwritten.
+   This method updates the raster in place (and returns it). Use :guilabel:`raster.copy().reproject(...)` to keep the original.
 
 .. code-block:: python
 
     raster.reproject(crs="EPSG:4326")
+
+    # Bilinear resampling is used by default; use nearest to keep the original values:
+    raster.reproject(crs="EPSG:2154", resampling="nearest")
 
 Here's an example of different reprojected raster data:
 
@@ -160,14 +181,26 @@ Here’s an example of what your 3D visualization might look like:
     :width: 400
     :align: center
 
-Closing the Session
-~~~~~~~~~~~~~~~~~~~
+Exporting a 3D Model
+~~~~~~~~~~~~~~~~~~~~
 
-Done working with your raster? Release the resources properly:
+Export the raster as a Wavefront OBJ mesh, to open it in Blender or to 3D print it with :guilabel:`solid=True`:
 
 .. code-block:: python
 
-    raster.quit()
+    raster.to_obj("elevation.obj", zscale=2, solid=True)
+
+Clearing the Cache
+~~~~~~~~~~~~~~~~~~
+
+Done working with elevatr? Delete the tiles, basemaps and 3D renders stored in the cache folder:
+
+.. code-block:: python
+
+    elv.clear_cache()
+
+Only the files created by elevatr are deleted.
+
 ----
 
 That’s it! You’re ready to start exploring elevation data with elevatr. Whether you’re visualizing, analyzing, or saving, this library has got you covered. Happy mapping! 🌍⭐

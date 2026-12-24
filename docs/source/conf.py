@@ -1,36 +1,35 @@
-"""Configuration file for the Sphinx documentation builder."""  # noqa: INP001
+"""Configuration file for the Sphinx documentation builder."""
 
-import re
-import sys
-from pathlib import Path
+from datetime import datetime, timezone
+from importlib.metadata import version as package_version
 
-
-sys.path.insert(0, str(Path("../../").resolve()))
 
 # -- Project information -----------------------------------------------------
 
 author = "Titouan Le Gourrierec"
-copyright = "2025, Titouan Le Gourrierec"  # noqa: A001
+copyright = f"2025-{datetime.now(tz=timezone.utc).year}, Titouan Le Gourrierec"  # noqa: A001
 project = "elevatr"
 
-
-pyproject_path = Path(__file__).parent.parent.parent / "pyproject.toml"
-with pyproject_path.open() as f:
-    content = f.read()
-match = re.search(r'^version\s*=\s*["\']([^"\']+)["\']', content, re.MULTILINE)
-
-
-# The full version, including alpha/beta/rc tags
-version = release = match.group(1) if match else "unknown"
+# The documentation is built from the installed package (``pip install .`` on Read the Docs).
+release = package_version("elevatr")
+version = ".".join(release.split(".")[:2])
 
 
 # -- General configuration ---------------------------------------------------
 
 extensions = [
     "sphinx.ext.autodoc",
+    "sphinx.ext.intersphinx",
     "sphinx.ext.napoleon",
     "sphinx_autodoc_typehints",
 ]
+
+intersphinx_mapping = {
+    "python": ("https://docs.python.org/3", None),
+    "numpy": ("https://numpy.org/doc/stable", None),
+    "rasterio": ("https://rasterio.readthedocs.io/en/stable", None),
+    "matplotlib": ("https://matplotlib.org/stable", None),
+}
 
 templates_path = ["_templates"]
 exclude_patterns: list[str] = []
@@ -51,4 +50,5 @@ autodoc_inherit_docstrings = False
 
 # -- Options for napoleon -------------------------------------------------
 
-napoleon_numpy_docstring = True
+napoleon_google_docstring = True
+napoleon_numpy_docstring = False
