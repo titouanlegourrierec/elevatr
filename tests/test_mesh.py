@@ -124,7 +124,7 @@ def test_raster_to_obj_scales_elevations_to_pixels(make_raster: MakeRaster, tmp_
     z = [float(vertex[2]) for vertex in _read_obj(path)["v"]]
     assert z[0] == 0  # nodata
     assert z[1] == 0  # clipped to sea level
-    assert z[2] == pytest.approx(500 * 2.0 / raster._ground_resolution(), rel=1e-5)
+    assert z[2] == pytest.approx(500 * 2.0 / raster.ground_resolution, rel=1e-5)
 
 
 def test_raster_to_obj_keeps_negative_values_by_default(make_raster: MakeRaster, tmp_path: Path) -> None:

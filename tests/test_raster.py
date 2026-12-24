@@ -299,21 +299,21 @@ def test_ground_resolution_in_web_mercator(make_raster: MakeRaster) -> None:
     """Web Mercator meters are stretched by 1 / cos(latitude): a pixel is smaller on the ground."""
     raster = make_raster(20, 30)
     latitude = 45.2  # center of the test raster
-    assert raster._ground_resolution() == pytest.approx(1000 * math.cos(math.radians(latitude)), rel=0.01)
+    assert raster.ground_resolution == pytest.approx(1000 * math.cos(math.radians(latitude)), rel=0.01)
 
 
 def test_ground_resolution_in_degrees() -> None:
     """A geographic raster has a resolution in meters, not in degrees."""
     raster = Raster(np.zeros((10, 10)), {"crs": "EPSG:4326", "transform": from_origin(0, 0.05, 0.01, 0.01)})
-    assert raster._ground_resolution() == pytest.approx(1110, rel=0.01)
+    assert raster.ground_resolution == pytest.approx(1110, rel=0.01)
 
 
 def test_ground_resolution_without_crs() -> None:
     """Without CRS, the units are assumed to be meters."""
     raster = Raster(np.zeros((2, 2)), {"transform": from_origin(0, 0, 30, 30)})
-    assert raster._ground_resolution() == 30
+    assert raster.ground_resolution == 30
     with pytest.raises(ValueError, match="no transform"):
-        Raster(np.zeros((2, 2)), {})._ground_resolution()
+        _ = Raster(np.zeros((2, 2)), {}).ground_resolution
 
 
 # ---------------------------------------------------------------- display

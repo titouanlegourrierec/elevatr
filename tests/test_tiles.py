@@ -3,10 +3,21 @@
 
 import doctest
 
+import numpy as np
 import pytest
 
 from elevatr import _tiles
-from elevatr._tiles import bbox_to_mercator, estimate_size_gb, lonlat_to_tile, tiles_for_bbox
+from elevatr._tiles import (
+    WORLD_WIDTH,
+    bbox_to_mercator,
+    estimate_size_gb,
+    ground_resolution,
+    lonlat_to_tile,
+    tile_placements,
+    tiles_for_bbox,
+    to_mercator,
+    zoom_for_resolution,
+)
 
 
 @pytest.mark.parametrize(
@@ -67,3 +78,46 @@ def test_docstring_examples() -> None:
     result = doctest.testmod(_tiles)
     assert result.attempted > 0
     assert result.failed == 0
+
+
+def test_ground_resolution_shrinks_with_latitude() -> None:
+    """Tiles have 512 pixels: about 4.8 m at zoom 14 at the equator, half of it at 60°."""
+    assert ground_resolution(14, 0) == pytest.approx(4.777, abs=1e-3)
+    assert ground_resolution(14, 60) == pytest.approx(ground_resolution(14, 0) / 2)
+    assert ground_resolution(3, 0) == pytest.approx(2 * ground_resolution(4, 0))
+
+
+@pytest.mark.parametrize(
+    ("resolution", "bbox", "expected"),
+    [
+        (30, (6.8, 45.8, 6.9, 45.9), 11),  # 26.6 m at zoom 11
+        (30, (0, -1, 1, 1), 12),  # the equator is in the box: 19.1 m at zoom 12
+        (30, (0, 60, 1, 70), 11),  # the latitude closest to the equator (60°) decides: 19.1 m at zoom 11
+        (1, (0, 0, 1, 1), 14),  # finer than zoom 14: zoom 14
+        (1e7, (0, 0, 1, 1), 0),
+    ],
+)
+def test_zoom_for_resolution(resolution: float, bbox: tuple[float, ...], expected: int) -> None:
+    """The lowest zoom level fine enough everywhere in the box is chosen."""
+    assert zoom_for_resolution(resolution, bbox) == expected  # ty: ignore[invalid-argument-type]
+
+
+def test_tile_placements_across_the_antimeridian() -> None:
+    """Tiles west of max_lon are shifted by the width of the world."""
+    placements = tile_placements((179.0, 1.0, -179.0, 2.0), 4)
+    assert placements == [(15, 7, 0.0), (0, 7, WORLD_WIDTH)]
+    assert tiles_for_bbox((170.0, 1.0, -170.0, 2.0), 0) == [(0, 0)]  # the same tile twice, listed once
+
+
+def test_bbox_to_mercator_across_the_antimeridian() -> None:
+    """max_x goes beyond the edge of the world, so that min_x < max_x."""
+    min_x, _, max_x, _ = bbox_to_mercator((179.0, 1.0, -179.0, 2.0))
+    assert min_x < WORLD_WIDTH / 2 < max_x
+    assert max_x - min_x == pytest.approx(WORLD_WIDTH * 2 / 360)
+
+
+def test_to_mercator_clamps_latitudes() -> None:
+    """Arrays are converted, latitudes beyond the Web Mercator limit are clamped."""
+    x, y = to_mercator(np.array([0.0, 180.0]), np.array([0.0, 90.0]))
+    assert x == pytest.approx([0.0, WORLD_WIDTH / 2])
+    assert y[1] == pytest.approx(WORLD_WIDTH / 2)

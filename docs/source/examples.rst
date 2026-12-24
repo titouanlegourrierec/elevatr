@@ -13,6 +13,20 @@ real data, so they need an internet connection; the snippets that read your own 
 Choosing the area
 -----------------
 
+Choosing the resolution
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Instead of a zoom level, give the size of a pixel on the ground, in meters: :kbd:`elevatr` picks the lowest zoom level
+whose pixels are at most that size everywhere in the area.
+
+.. code-block:: python
+
+    raster = elv.get_elev_raster((6.8, 45.8, 6.9, 45.9), resolution=30)  # zoom 11: pixels of 26.6 m
+    raster.ground_resolution  # 26.6 (meters)
+
+The zoom levels go from 0 (about 78 km per pixel at the equator) to 14 (about 5 m). The real precision depends on the
+sources of the data (see :guilabel:`raster.imagery_sources`): often about 30 m outside the United States.
+
 Bounding boxes and geometries
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

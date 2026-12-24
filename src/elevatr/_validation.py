@@ -88,6 +88,30 @@ def validate_zoom(zoom: int) -> int:
     return int(zoom)
 
 
+def validate_resolution(resolution: float) -> float:
+    """
+    Check a resolution in meters.
+
+    Args:
+        resolution (float): The resolution.
+
+    Returns:
+        float: The resolution as a Python float.
+
+    Raises:
+        TypeError: If ``resolution`` is not a number.
+        ValueError: If ``resolution`` is not a positive finite number.
+
+    """
+    if not isinstance(resolution, numbers.Real) or isinstance(resolution, bool):
+        msg = f"resolution must be a number of meters, got {type(resolution).__name__}."
+        raise TypeError(msg)
+    if not math.isfinite(resolution) or resolution <= 0:
+        msg = f"resolution must be a positive number of meters, got {resolution}."
+        raise ValueError(msg)
+    return float(resolution)
+
+
 def validate_crs(crs: object) -> CRS:
     """
     Parse a coordinate reference system.

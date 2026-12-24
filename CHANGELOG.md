@@ -66,6 +66,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   object with a `__geo_interface__`. With `clip="geometry"`, the pixels outside the polygons are masked.
 - `Raster.clip(geometry)` masks the pixels outside a polygon and crops the raster to it.
 - Bounding boxes crossing the antimeridian (`min_lon > max_lon`), including their reprojection.
+- `get_elev_raster(..., resolution=30)` picks the zoom level from the wanted size of a pixel, in meters, and
+  `Raster.ground_resolution` gives the size of a pixel on the ground, in meters, whatever the CRS.
 - `elevatr.clear_cache()`, which only deletes the files created by elevatr.
 - `get_elev_raster(..., resampling=...)` and `Raster.reproject(..., resampling=...)`.
 - `Raster.copy()`, `Raster.to_numpy(masked=True)` and a readable `repr()`.

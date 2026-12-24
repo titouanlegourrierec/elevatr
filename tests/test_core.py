@@ -255,3 +255,34 @@ class TestAntimeridian:
         """A box wider than 180° is probably a swapped min_lon / max_lon."""
         with pytest.warns(UserWarning, match="Swap them"):
             elv.get_elev_raster((10.0, 1.0, -10.0, 2.0), 0, cache_folder=tmp_path, verbose=False)
+
+
+class TestResolution:
+    """resolution picks the zoom level."""
+
+    def test_resolution_picks_the_zoom(self, tmp_path: Path, fake_download: list[str]) -> None:
+        """30 m in California (37.5°) needs zoom 12: zoom 11 gives 30.3 m."""
+        elv.get_elev_raster(BBOX, resolution=30, cache_folder=tmp_path, verbose=False)
+        assert all("/geotiff/12/" in url for url in fake_download)
+
+    def test_resolution_is_reported(self, fake_download: list[str], capsys: pytest.CaptureFixture[str]) -> None:  # noqa: ARG002
+        """The chosen zoom level is shown when verbose."""
+        elv.get_elev_raster(BBOX, resolution=1000)
+        assert "Using zoom 6" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "match"),
+        [
+            ({}, ValueError, "either zoom or resolution"),
+            ({"zoom": 5, "resolution": 30}, ValueError, "either zoom or resolution"),
+            ({"resolution": -3}, ValueError, "positive"),
+            ({"resolution": "30m"}, TypeError, "number of meters"),
+        ],
+    )
+    def test_invalid_combinations(
+        self, fake_download: list[str], kwargs: dict[str, Any], error: type[Exception], match: str
+    ) -> None:
+        """Exactly one of zoom and resolution is needed."""
+        with pytest.raises(error, match=match):
+            elv.get_elev_raster(BBOX, verbose=False, **kwargs)
+        assert fake_download == []

@@ -375,9 +375,10 @@ class Raster:
         self.data = data
         return self
 
-    def _ground_resolution(self) -> float:
+    @property
+    def ground_resolution(self) -> float:
         """
-        Return the size of a pixel on the ground, in meters, at the center of the raster.
+        The size of a pixel on the ground, in meters, at the center of the raster.
 
         Unlike :attr:`resolution`, this is correct for geographic CRS (degrees) and for Web Mercator, whose meters
         are stretched away from the equator.
@@ -494,7 +495,7 @@ class Raster:
         elevation = self._elevation(clip_zero=False)
         if clip_zero:
             elevation = np.maximum(elevation, 0)  # NaN (missing pixels) are kept
-        z_factor = zscale / self._ground_resolution()
+        z_factor = zscale / self.ground_resolution
         write_obj(elevation, output_path, z_factor=z_factor, solid=solid, texture_path=texture_path)
 
     def show_3d(  # pragma: no cover - needs network access and an OpenGL context

@@ -15,13 +15,22 @@ from ._download import download_tiles, tile_url
 from ._geometry import geometry_bounds, is_geometry, polygons, to_geometry
 from ._logging import report
 from ._raster_ops import merge_tiles
-from ._tiles import bbox_to_mercator, crosses_antimeridian, estimate_size_gb, tile_placements, tiles_for_bbox
+from ._tiles import (
+    bbox_to_mercator,
+    crosses_antimeridian,
+    estimate_size_gb,
+    ground_resolution,
+    tile_placements,
+    tiles_for_bbox,
+    zoom_for_resolution,
+)
 from ._validation import (
     BBox,
     validate_bbox,
     validate_bool,
     validate_crs,
     validate_resampling,
+    validate_resolution,
     validate_zoom,
 )
 from .exceptions import DownloadCancelledError
@@ -72,6 +81,22 @@ def parse_locations(locations: object) -> tuple[BBox, dict[str, Any] | None]:
     return bbox, None
 
 
+def _resolve_zoom(zoom: int | None, resolution: float | None, bbox: BBox, *, verbose: bool) -> int:
+    """Return the zoom level given, or the one matching the resolution given."""
+    if (zoom is None) == (resolution is None):
+        msg = "Give either zoom or resolution."
+        raise ValueError(msg)
+    if zoom is not None:
+        return validate_zoom(zoom)
+    zoom = zoom_for_resolution(validate_resolution(resolution), bbox)  # ty: ignore[invalid-argument-type]
+    latitude = (bbox[1] + bbox[3]) / 2
+    report(
+        f"Using zoom {zoom}: pixels of {ground_resolution(zoom, latitude):.1f} m at latitude {latitude:.1f}°.",
+        verbose=verbose,
+    )
+    return zoom
+
+
 def _confirm_download(bbox: BBox, zoom: int) -> None:
     """
     Ask for confirmation before a large download.
@@ -100,11 +125,12 @@ def _confirm_download(bbox: BBox, zoom: int) -> None:
 
 def get_elev_raster(
     locations: object,
-    zoom: int,
+    zoom: int | None = None,
     crs: object | None = "EPSG:3857",
     clip: str = "bbox",
     cache_folder: str | Path | None = None,
     *,
+    resolution: float | None = None,
     use_cache: bool = True,
     delete_cache: bool = True,
     verbose: bool = True,
@@ -118,8 +144,8 @@ def get_elev_raster(
             max_lat)``, or a geometry (GeoJSON dictionary, or an object with a ``__geo_interface__`` such as a
             shapely geometry or a GeoPandas GeoDataFrame). A box with ``min_lon > max_lon`` crosses the
             antimeridian. Latitudes beyond ±85.05° (the limit of the Web Mercator tiles) are clamped.
-        zoom (int): Zoom level, between 0 and 14. Each level doubles the resolution (and multiplies the number of
-            tiles by 4).
+        zoom (int | None, optional): Zoom level, between 0 and 14. Each level doubles the resolution (and
+            multiplies the number of tiles by 4). Give either ``zoom`` or ``resolution``.
         crs (object | None, optional): CRS of the returned raster, by default "EPSG:3857" (Web Mercator, the CRS
             of the tiles, so no reprojection). None also keeps Web Mercator.
         clip (str, optional): ``"bbox"`` to crop the raster to the bounding box (rounded outwards to whole
@@ -127,6 +153,10 @@ def get_elev_raster(
             polygons of ``locations`` (see :meth:`Raster.clip`). By default "bbox".
         cache_folder (str | Path | None, optional): Folder for the downloaded tiles, by default
             ``settings.cache_folder``. To change it for every call, set ``elevatr.settings.cache_folder``.
+        resolution (float | None, optional): The wanted size of a pixel on the ground, in meters, instead of a
+            zoom level: the lowest zoom level whose pixels are at most this size everywhere in the area is used
+            (zoom 14, about 5 m at the equator, is the finest). The real precision of the data depends on its
+            sources: often about 30 m outside the United States.
         use_cache (bool, optional): Reuse the tiles already in the cache folder, by default True.
         delete_cache (bool, optional): Delete the tiles downloaded by this call once the raster is built, by
             default True. Files that were already in the cache folder are never deleted, and the folder is only
@@ -150,6 +180,10 @@ def get_elev_raster(
         >>> raster = elv.get_elev_raster((-5.14, 41.33, 9.56, 51.09), zoom=6)
         >>> raster.show(cmap="terrain")
 
+        Pixels of 30 m at most, whatever the zoom level:
+
+        >>> raster = elv.get_elev_raster((6.8, 45.8, 6.9, 45.9), resolution=30)
+
         A polygon, here a GeoDataFrame, with the pixels outside masked:
 
         >>> raster = elv.get_elev_raster(gdf, zoom=10, clip="geometry")
@@ -157,7 +191,8 @@ def get_elev_raster(
     """
     # Validate every input before downloading anything.
     bbox, geometry = parse_locations(locations)
-    zoom = validate_zoom(zoom)
+    validate_bool(verbose, "verbose")
+    zoom = _resolve_zoom(zoom, resolution, bbox, verbose=verbose)
     dst_crs = validate_crs(crs) if crs is not None else _WEB_MERCATOR
     resampling_method = validate_resampling(resampling)
     if clip not in VALID_CLIPS:
@@ -168,7 +203,6 @@ def get_elev_raster(
         raise ValueError(msg)
     validate_bool(use_cache, "use_cache")
     validate_bool(delete_cache, "delete_cache")
-    validate_bool(verbose, "verbose")
     folder = resolve_cache_folder(cache_folder)
 
     _confirm_download(bbox, zoom)
