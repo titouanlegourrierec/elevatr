@@ -1,139 +1,153 @@
 # Copyright (c) 2025 Titouan Le Gourrierec
-"""Get elevation raster for a bounding box from AWS Terrain Tiles."""
+"""Get an elevation raster for a bounding box from the AWS Terrain Tiles."""
 
-import logging
-import pathlib
-import shutil
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from rasterio import CRS
 
 from . import settings
-from ._download import _get_aws_terrain
-from ._raster_ops import _clip_bbx, _merge_rasters
-from ._tiles import _estimate_files_size
+from ._cache import remove_files, resolve_cache_folder, tile_path
+from ._download import download_tiles, tile_url
+from ._logging import report
+from ._raster_ops import merge_tiles
+from ._tiles import bbox_to_mercator, estimate_size_gb, tiles_for_bbox
+from ._validation import (
+    BBox,
+    validate_bbox,
+    validate_bool,
+    validate_crs,
+    validate_resampling,
+    validate_zoom,
+)
+from .exceptions import DownloadCancelledError
 from .raster import Raster
 
 
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-logger = logging.getLogger(__name__)
+VALID_CLIPS = ("bbox", "tile")
+_WEB_MERCATOR = CRS.from_epsg(3857)
 
-MIN_ZOOM, MAX_ZOOM = 0, 14
-MIN_LATITUDE, MAX_LATITUDE = -90, 90
-MIN_LONGITUDE, MAX_LONGITUDE = -180, 180
+
+def _is_interactive() -> bool:
+    """Return True if the user can answer a question (terminal or Jupyter)."""
+    return "ipykernel" in sys.modules or (sys.stdin is not None and sys.stdin.isatty())
+
+
+def _confirm_download(bbox: BBox, zoom: int) -> None:
+    """
+    Ask for confirmation before a large download.
+
+    Raises:
+        DownloadCancelledError: If the user declines, or if the session is not interactive.
+
+    """
+    if not settings.ask_confirmation:
+        return
+    size = estimate_size_gb(bbox, zoom)
+    if size <= settings.min_size_for_confirmation:
+        return
+    if not _is_interactive():
+        msg = (
+            f"The estimated download size is {size:.2f} GB, above settings.min_size_for_confirmation "
+            f"({settings.min_size_for_confirmation} GB), and confirmation cannot be asked in a non-interactive "
+            "session. Set elevatr.settings.ask_confirmation = False to download anyway."
+        )
+        raise DownloadCancelledError(msg)
+    answer = input(f"The estimated download size is {size:.2f} GB. Do you want to continue? [y/N] ")
+    if answer.strip().lower() not in {"y", "yes"}:
+        msg = "Download cancelled by the user."
+        raise DownloadCancelledError(msg)
 
 
 def get_elev_raster(
-    locations: tuple[float, float, float, float],
+    locations: Sequence[float],
     zoom: int,
-    crs: str | None = "EPSG:3857",  # Web Mercator projection
-    clip: str | None = "bbox",
-    cache_folder: str | None = None,
+    crs: object | None = "EPSG:3857",
+    clip: str = "bbox",
+    cache_folder: str | Path | None = None,
     *,
-    use_cache: bool | None = True,
-    delete_cache: bool | None = True,
-    verbose: bool | None = True,
-) -> Raster | None:
+    use_cache: bool = True,
+    delete_cache: bool = True,
+    verbose: bool = True,
+    resampling: str = "bilinear",
+) -> Raster:
     """
-    Get elevation raster for a bounding box. The raster is downloaded from AWS Terrain Tiles.
+    Get an elevation raster for a bounding box, from the AWS Terrain Tiles.
 
     Args:
-        locations (tuple): Bounding box coordinates (min_lon, min_lat, max_lon, max_lat) in WGS84/EPSG:4326.
-            (min_lon, min_lat) is the bottom-left corner and (max_lon, max_lat) is the top-right corner.
-        zoom (int): Zoom level of the raster. Between 0 and 14. Greater zoom level means higher resolution.
-        crs (str, optional): Coordinate Reference System of the raster, by default "EPSG:3857" (Web Mercator proj).
-        clip (str, optional): Clip the raster to the bounding box ('bbox') or the tile ('tile'), by default 'bbox'.
-        cache_folder (str, optional): Folder to store the downloaded tiles, by default settings.cache_folder.
-            NOTE: If you want to change the cache folder, it is recommended to set it with settings.cache_folder =
-            "your_folder" just after the import to standardize the cache folder across the package.
-        use_cache (bool, optional): Use the cache if available, by default True
-        delete_cache (bool, optional): Delete the cache folder after the raster is created, by default True
-        verbose (bool, optional): Print progress messages, by default True
+        locations (Sequence[float]): Bounding box ``(min_lon, min_lat, max_lon, max_lat)`` in WGS84 (EPSG:4326).
+            Boxes crossing the antimeridian are not supported. Latitudes beyond ±85.05° (the limit of the Web
+            Mercator tiles) are clamped.
+        zoom (int): Zoom level, between 0 and 14. Each level doubles the resolution (and multiplies the number of
+            tiles by 4).
+        crs (object | None, optional): CRS of the returned raster, by default "EPSG:3857" (Web Mercator, the CRS
+            of the tiles, so no reprojection). None also keeps Web Mercator.
+        clip (str, optional): ``"bbox"`` to crop the raster to the bounding box (rounded outwards to whole
+            pixels), or ``"tile"`` to keep the whole tiles. By default "bbox".
+        cache_folder (str | Path | None, optional): Folder for the downloaded tiles, by default
+            ``settings.cache_folder``. To change it for every call, set ``elevatr.settings.cache_folder``.
+        use_cache (bool, optional): Reuse the tiles already in the cache folder, by default True.
+        delete_cache (bool, optional): Delete the tiles downloaded by this call once the raster is built, by
+            default True. Files that were already in the cache folder are never deleted, and the folder is only
+            removed if this call created it. Set it to False to keep the tiles for later calls.
+        verbose (bool, optional): Show a progress bar and progress messages, by default True.
+        resampling (str, optional): Resampling method used if the raster is reprojected (see
+            ``rasterio.enums.Resampling``), by default "bilinear".
 
     Returns:
-        Raster: A Raster object containing the elevation raster and metadata.
-
-    Examples:
-    >>> import elevatr as elv
-    >>> locations = (-5.14, 41.33, 9.56, 51.09)
-    >>> zoom = 6
-    >>> raster = elv.get_elev_raster(locations, zoom)
+        Raster: The elevation raster.
 
     Raises:
-        AssertionError: If the inputs are not valid.
-        ValueError: If clip is not 'bbox' or 'tile'.
-        TypeError: If cache_folder is not a string, use_cache is not a boolean, delete_cache is not a boolean or
-        verbose is not a boolean.
+        TypeError: If an argument has the wrong type.
+        ValueError: If an argument has an invalid value.
+        DownloadCancelledError: If the estimated download is larger than ``settings.min_size_for_confirmation``
+            and the user does not confirm it.
+        DownloadError: If a tile cannot be downloaded.
+
+    Examples:
+        >>> import elevatr as elv
+        >>> raster = elv.get_elev_raster((-5.14, 41.33, 9.56, 51.09), zoom=6)
+        >>> raster.show(cmap="terrain")
 
     """
-    # Validate inputs
-    if not (
-        isinstance(locations, tuple)
-        and len(locations) == 4  # noqa: PLR2004
-        and all(isinstance(x, (int, float)) for x in locations)
-        and all(MIN_LONGITUDE <= x <= MAX_LONGITUDE for x in locations[::2])  # Longitudes
-        and all(MIN_LATITUDE <= x <= MAX_LATITUDE for x in locations[1::2])  # Latitudes
-    ):
-        msg = (
-            "locations must be a tuple of length 4 containing only integers or floats. "
-            "Longitude must be between -180 and 180. Latitude must be between -90 and 90."
-        )
-        raise AssertionError(msg)
-    if not isinstance(zoom, int) or not (MIN_ZOOM <= zoom <= MAX_ZOOM):
-        msg = f"zoom must be an integer between {MIN_ZOOM} and {MAX_ZOOM}."
-        raise AssertionError(msg)
-    if clip not in set({"bbox", "tile"}):
-        msg = "clip must be either 'bbox' or 'tile'."
+    # Validate every input before downloading anything.
+    bbox = validate_bbox(locations)
+    zoom = validate_zoom(zoom)
+    dst_crs = validate_crs(crs) if crs is not None else _WEB_MERCATOR
+    resampling_method = validate_resampling(resampling)
+    if clip not in VALID_CLIPS:
+        msg = f"clip must be one of {VALID_CLIPS}, got {clip!r}."
         raise ValueError(msg)
-    if cache_folder is not None and not isinstance(cache_folder, str):
-        msg = "cache_folder must be a string."
-        raise TypeError(msg)
-    if not isinstance(use_cache, bool):
-        msg = "use_cache must be a boolean."
-        raise TypeError(msg)
-    if not isinstance(delete_cache, bool):
-        msg = "delete_cache must be a boolean."
-        raise TypeError(msg)
-    if not isinstance(verbose, bool):
-        msg = "verbose must be a boolean."
-        raise TypeError(msg)
+    validate_bool(use_cache, "use_cache")
+    validate_bool(delete_cache, "delete_cache")
+    validate_bool(verbose, "verbose")
+    folder = resolve_cache_folder(cache_folder)
 
-    cache_folder = cache_folder or settings.cache_folder
-    if not pathlib.Path(cache_folder).exists():
-        pathlib.Path(cache_folder).mkdir(parents=True)
+    _confirm_download(bbox, zoom)
 
-    if settings.ask_confirmation:  # pragma: no cover
-        size = _estimate_files_size(locations, zoom)
-        if size > settings.min_size_for_confirmation:
-            confirmation = input(f"The estimated file size is {int(size)} Go. Do you want to continue? (y/n)")
-            if confirmation.lower() != "y":
-                logger.info("Operation aborted by the user.")
-                if delete_cache:
-                    shutil.rmtree(cache_folder)
-                return None
+    tiles = [(tile_url(zoom, x, y), tile_path(folder, zoom, x, y)) for x, y in tiles_for_bbox(bbox, zoom)]
+    paths = [path for _, path in tiles]
+    new_files = [path for path in paths if not path.exists()]
+    new_folder = not folder.exists()
+    try:
+        download_tiles(
+            tiles,
+            use_cache=use_cache,
+            verbose=verbose,
+            max_workers=settings.max_workers,
+            timeout=settings.timeout,
+            max_retries=settings.max_retries,
+        )
+        report("Mosaicing tiles.", verbose=verbose)
+        bounds = bbox_to_mercator(bbox) if clip == "bbox" else None
+        mosaic, profile, imagery_sources = merge_tiles(paths, bounds)
+    finally:
+        if delete_cache:
+            remove_files(new_files, folder, remove_folder=new_folder)
 
-    downloaded_tiles = _get_aws_terrain(
-        bbx=locations,
-        zoom=zoom,
-        cache_folder=cache_folder,
-        use_cache=use_cache,
-        verbose=verbose,
-    )
-
-    if verbose:
-        logger.info("Mosaicing tiles.")
-        mosaic, meta = _merge_rasters(downloaded_tiles)
-    else:
-        mosaic, meta = _merge_rasters(downloaded_tiles)
-
-    # Clip the raster to the bounding box
-    if clip == "bbox":
-        mosaic, meta = _clip_bbx(mosaic, meta, locations)
-
-    if delete_cache:
-        shutil.rmtree(cache_folder)
-
-    raster = Raster(mosaic, meta)
-
-    # Reproject the raster if needed
-    if crs is not None and crs != "EPSG:3857":
-        raster.reproject(crs)
-
+    raster = Raster(mosaic, profile, imagery_sources=imagery_sources)
+    if dst_crs != _WEB_MERCATOR:
+        report(f"Reprojecting to {dst_crs}.", verbose=verbose)
+        raster.reproject(dst_crs, resampling=resampling_method.name)
     return raster
