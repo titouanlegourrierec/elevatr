@@ -1,635 +1,301 @@
 # Copyright (c) 2025 Titouan Le Gourrierec
-"""Unit tests for the elevatr package."""
+"""Tests of the Raster class."""
 
-import shutil
-import tempfile
-from collections.abc import Iterator
+import math
+from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-import matplotlib as mpl
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import rasterio
-import requests
+from matplotlib.axes import Axes
 from rasterio.transform import from_origin
+from rasterio.warp import transform_bounds
 
-from elevatr._core import get_elev_raster
-from elevatr._download import _get_aws_terrain
-from elevatr._raster_ops import _merge_rasters
-from elevatr._tiles import _get_tile_xy, _lonlat_to_tilenum
-from elevatr.raster import Raster
-
-
-mpl.use("Agg")  # Use a non-interactive backend for testing
-rng = np.random.default_rng(1234)
-
-NO_DATA_VALUE = -9999
-
-# Test cases for utils
-
-
-@pytest.mark.parametrize(
-    ("lon_deg", "lat_deg", "zoom", "expected"),
-    [
-        (0, 0, 2, (2, 2)),  # Center of the map
-        (-180, 0, 2, (0, 2)),  # Left edge
-        (180, 0, 2, (3, 2)),  # Right edge
-        (0, 85, 2, (2, 0)),  # Near the North Pole
-        (0, -85, 2, (2, 3)),  # Near the South Pole
-        (-180, -85, 0, (0, 0)),  # Minimum zoom level
-        (180, 85, 0, (0, 0)),  # Minimum zoom with extreme coordinates
-        (0, 0, 20, (524288, 524288)),  # High zoom level
-    ],
-)
-def test_lonlat_to_tilenum(lon_deg: float, lat_deg: float, zoom: int, expected: tuple[int, int]) -> None:
-    """Test the conversion of longitude/latitude coordinates to tile numbers."""
-    result = _lonlat_to_tilenum(lon_deg, lat_deg, zoom)
-    assert result == expected, (
-        f"Failed for lon={lon_deg}, lat={lat_deg}, zoom={zoom}. Got: {result}, expected: {expected}"
-    )
+from elevatr import Raster
 
 
-@pytest.mark.parametrize(
-    ("bbx", "zoom", "max_tile_x", "max_tile_y"),
-    [
-        ((-10, 10, -10, 10), 0, 0, 0),
-        ((-10, 10, -10, 10), 1, 1, 1),
-    ],
-)
-def test_get_tile_xy_zoom_levels(
-    bbx: tuple[float, float, float, float], zoom: int, max_tile_x: int, max_tile_y: int
-) -> None:
-    """Test if the tiles are correctly filtered based on zoom level."""
-    result = _get_tile_xy(bbx, zoom)
-    tile_xs = [t[0] for t in result]
-    tile_ys = [t[1] for t in result]
-    assert all(x <= max_tile_x for x in tile_xs), f"Tile x-coordinates exceed max for zoom {zoom}"
-    assert all(y <= max_tile_y for y in tile_ys), f"Tile y-coordinates exceed max for zoom {zoom}"
+META = {"crs": "EPSG:3857", "transform": from_origin(0, 10_000, 1000, 1000), "nodata": -9999}
 
+MakeRaster = Callable[..., Raster]
 
-# Test cases for raster_operations
 
+# ---------------------------------------------------------------- construction and metadata
 
-@pytest.fixture
-def create_test_rasters() -> Iterator[list[str]]:
-    """
-    Fixture to create temporary raster files for testing.
 
-    Yields:
-        Iterator[list[str]]: List of paths to the created raster files.
+@pytest.mark.parametrize("shape", [(4, 5), (1, 4, 5)])
+def test_init_accepts_2d_and_single_band_3d(shape: tuple[int, ...]) -> None:
+    """Data of shape (h, w) or (1, h, w) is stored as (h, w), and the metadata follows it."""
+    raster = Raster(np.zeros(shape, dtype=np.int16), META)
+    assert raster.data.shape == (4, 5)
+    assert (raster.height, raster.width, raster.count, raster.dtype) == (4, 5, 1, "int16")
+    assert raster.meta["height"] == 4
+    assert raster.meta["width"] == 5
+    assert raster.meta["dtype"] == "int16"
 
-    """
-    rasters = []
-    temp_dir = tempfile.TemporaryDirectory()
 
-    for i in range(2):
-        data = np.ones((1, 2, 2), dtype=np.float32) * (i + 1)  # Create 2x2 raster data
-        transform = from_origin(10 + i * 2, 10, 1, 1)
+@pytest.mark.parametrize("shape", [(2, 4, 5), (5,), (1, 1, 2, 2)])
+def test_init_rejects_other_shapes(shape: tuple[int, ...]) -> None:
+    """Multi-band and non-grid data is rejected instead of being silently truncated."""
+    with pytest.raises(ValueError, match="single-band"):
+        Raster(np.zeros(shape), META)
 
-        raster_path = Path(temp_dir.name) / f"test_raster_{i}.tif"
-        with rasterio.open(
-            raster_path,
-            "w",
-            driver="GTiff",
-            height=2,
-            width=2,
-            count=1,
-            dtype="float32",
-            crs="EPSG:3857",
-            transform=transform,
-        ) as dst:
-            dst.write(data)
 
-        rasters.append(raster_path)
+def test_init_does_not_modify_the_given_meta() -> None:
+    """The metadata dictionary is copied."""
+    meta = {**META, "imagery_sources": "gmted", "bounds": (0, 0, 1, 1)}
+    raster = Raster(np.zeros((2, 2)), meta)
+    assert raster.imagery_sources == "gmted"
+    assert "imagery_sources" not in raster.meta
+    assert "bounds" not in raster.meta
+    assert "imagery_sources" in meta
 
-    yield rasters
-    temp_dir.cleanup()
 
+def test_setting_data_updates_the_metadata() -> None:
+    """The metadata cannot drift from the data."""
+    raster = Raster(np.zeros((2, 2), dtype=np.int16), META)
+    raster.data = np.zeros((3, 6), dtype=np.float32)
+    assert raster.meta["height"] == 3
+    assert raster.meta["width"] == 6
+    assert raster.meta["dtype"] == "float32"
 
-def test_merge_rasters(create_test_rasters: list[str]) -> None:
-    """Test the merge_rasters function."""
-    raster_list = create_test_rasters
-    mosaic, meta = _merge_rasters(raster_list)
 
-    assert mosaic.shape == (1, 2, 4)  # Check mosaic shape
-    assert meta["crs"].to_string() == "EPSG:3857"  # Check CRS
-    assert mosaic[0, 0, 0] == 1  # Check the first pixel value
-    assert mosaic[0, 0, 2] == 2  # Check the transition between rasters  # noqa: PLR2004
+def test_properties(make_raster: MakeRaster) -> None:
+    """Georeferencing properties are derived from the metadata."""
+    raster = make_raster(20, 30)
+    assert raster.crs == "EPSG:3857"
+    assert raster.nodata == -9999
+    assert raster.driver == "GTiff"
+    assert raster.bounds == (700_000.0, 5_630_000.0, 730_000.0, 5_650_000.0)
+    assert raster.resolution == {"x": 1000.0, "y": 1000.0, "unit": "metre"}
 
 
-# Test cases for downloader
+def test_properties_without_georeferencing() -> None:
+    """A raster without transform has no bounds and an unknown resolution."""
+    raster = Raster(np.zeros((2, 2)), {})
+    assert raster.bounds is None
+    assert raster.resolution == {"x": None, "y": None, "unit": "unknown"}
+    assert "resolution=unknown" in repr(raster)
 
 
-@pytest.fixture
-def bbx() -> tuple[float, float, float, float]:
-    """
-    Bounding box coordinates for testing.
+def test_repr(make_raster: MakeRaster) -> None:
+    """The representation is short and does not dump the data."""
+    text = repr(make_raster(20, 30))
+    assert text.startswith("Raster(shape=(20, 30), dtype=float32, crs=EPSG:3857, resolution=1000 metre")
+    assert len(text) < 200
 
-    Returns:
-        tuple[float, float, float, float]: Bounding box (min_lon, min_lat, max_lon, max_lat).
 
-    """
-    return (-123.1, -122.9, 37.7, 37.8)
+def test_copy_is_independent(make_raster: MakeRaster) -> None:
+    """Changing a copy does not change the original."""
+    raster = make_raster()
+    copy = raster.copy()
+    copy.data[0, 0] = 1234
+    copy.meta["nodata"] = 0
+    assert raster.data[0, 0] != 1234
+    assert raster.nodata == -9999
+    assert copy.imagery_sources == raster.imagery_sources
 
 
-@pytest.fixture
-def zoom() -> int:
-    """
-    Zoom level for testing.
+# ---------------------------------------------------------------- nodata
 
-    Returns:
-        int: Zoom level.
 
-    """
-    return 0
+def test_to_numpy_masks_nodata(make_raster: MakeRaster) -> None:
+    """The masked array hides the nodata pixels."""
+    raster = make_raster(4, 4)
+    raster.data[0, 0] = -9999
+    assert raster.to_numpy() is raster.data
+    masked = raster.to_numpy(masked=True)
+    assert isinstance(masked, np.ma.MaskedArray)
+    mask = np.ma.getmaskarray(masked)
+    assert mask.sum() == 1
+    assert mask[0, 0]
 
 
-def test_get_aws_terrain(bbx: tuple[float, float, float, float], zoom: int, tmp_path: Path) -> None:
-    """Test downloading AWS terrain data."""
-    cache_folder = str(tmp_path)  # Use a temporary directory for storing tiles
-
-    # Call the actual function
-    result = _get_aws_terrain(bbx, zoom, cache_folder, use_cache=False, verbose=True)
-
-    # Assertions
-    assert len(result) > 0  # Ensure files were downloaded
-    for filepath in result:
-        assert Path(filepath).exists()  # Ensure files exist
-        assert filepath.endswith(".tif")  # Ensure they are .tif files
-
-
-def test_get_aws_terrain_with_cache(bbx: tuple[float, float, float, float], zoom: int, tmp_path: Path) -> None:
-    """Test downloading AWS terrain data with cache."""
-    cache_folder = tmp_path  # Use a temporary directory
-
-    # Simulate a cached file
-    existing_tile_filename = cache_folder / "geotiff_0_0_0.tif"
-    existing_tile_filename.parent.mkdir(exist_ok=True, parents=True)
-    existing_tile_filename.write_bytes(b"cached_tile_data")
-
-    # Call the function
-    result = _get_aws_terrain(bbx, zoom, cache_folder, use_cache=True, verbose=True)
-
-    # Assertions
-    assert len(result) > 0  # Ensure files are returned
-    assert str(existing_tile_filename) in result  # Ensure the cached file is included
-
-    # Ensure new files are downloaded (if applicable)
-    for filepath in result:
-        assert Path(filepath).exists()
-        assert filepath.endswith(".tif")
-
-
-def test_get_aws_terrain_invalid_file_type(bbx: tuple[float, float, float, float], zoom: int, tmp_path: Path) -> None:
-    """Test handling of invalid file types in AWS terrain data download."""
-    cache_folder = str(tmp_path)
-
-    # Simulate an HTTP response with an incorrect MIME type
-    with patch("requests.get") as mock_get:
-        mock_response = MagicMock()
-        mock_response.headers = {"Content-Type": "text/html"}  # Incorrect MIME type
-        mock_response.iter_content.return_value = iter([b"some data"])
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        # Ensure the function raises ValueError
-        with pytest.raises(ValueError, match="Invalid file type for URL"):
-            _get_aws_terrain(bbx, zoom, cache_folder, use_cache=False, verbose=False)
-
-
-def test_get_aws_terrain_request_exception(bbx: tuple[float, float, float, float], zoom: int, tmp_path: Path) -> None:
-    """Test handling of network exceptions in AWS terrain data download."""
-    cache_folder = str(tmp_path)
-
-    # Simulate a network exception with RequestException
-    with patch("requests.get") as mock_get:
-        mock_get.side_effect = requests.RequestException("Network error")
-
-        # Ensure the function raises RuntimeError
-        with pytest.raises(RuntimeError, match="Failed to download"):
-            _get_aws_terrain(bbx, zoom, cache_folder, use_cache=False, verbose=False)
-
-
-# Test cases for get_elev_raster
-
-
-@pytest.fixture
-def mock_bbox() -> tuple[float, float, float, float]:
-    """
-    Fixture to provide a valid mock bounding box.
-
-    Returns:
-        tuple[float, float, float, float]: A valid bounding box.
-
-    """
-    return (-122.5, 37.5, -122.0, 38.0)
-
-
-@pytest.fixture
-def mock_zoom() -> int:
-    """
-    Fixture to provide a valid zoom level.
-
-    Returns:
-        int: A valid zoom level.
-
-    """
-    return 8
-
-
-@pytest.fixture
-def mock_cache_folder(tmp_path: Path) -> str:
-    """
-    Fixture to create a temporary cache folder.
-
-    Args:
-        tmp_path (Path): Temporary path provided by pytest.
-
-    Returns:
-        str: Path to the temporary cache folder.
-
-    """
-    return str(tmp_path / "cache")
-
-
-def test_get_elev_raster_valid_inputs(
-    mock_bbox: tuple[float, float, float, float], mock_zoom: int, mock_cache_folder: str
-) -> None:
-    """Test get_elev_raster with valid inputs."""
-    with (
-        patch("elevatr._download._get_aws_terrain") as mock_get_aws_terrain,
-        patch("elevatr._raster_ops._merge_rasters") as mock_merge_rasters,
-    ):
-        mock_get_aws_terrain.return_value = ["tile1.tif", "tile2.tif"]
-        mock_merge_rasters.return_value = (np.zeros((1, 2, 2)), {"crs": "EPSG:3857"})
-
-        raster = get_elev_raster(
-            locations=mock_bbox,
-            zoom=mock_zoom,
-            crs="EPSG:4326",
-            cache_folder=mock_cache_folder,
-            use_cache=True,
-            delete_cache=False,
-            verbose=False,
+def test_nan_is_missing_in_float_rasters(make_raster: MakeRaster) -> None:
+    """NaN pixels are missing, even without a nodata value."""
+    raster = make_raster(4, 4, nodata=None)
+    raster.data[1, 1] = np.nan
+    assert raster.to_numpy(masked=True).mask.sum() == 1
+
+
+# ---------------------------------------------------------------- GeoTIFF export
+
+
+@pytest.mark.parametrize("compress", [None, "lzw", "DEFLATE", "zstd"])
+def test_to_tif_round_trip(make_raster: MakeRaster, tmp_path: Path, compress: str | None) -> None:
+    """The GeoTIFF holds the data, georeferencing, nodata and imagery sources."""
+    raster = make_raster(8, 12)
+    path = tmp_path / "out.tif"
+    raster.to_tif(path, compress=compress)
+
+    with rasterio.open(path) as dataset:
+        np.testing.assert_array_equal(dataset.read(1), raster.data)
+        assert dataset.crs == "EPSG:3857"
+        assert dataset.transform == raster.transform
+        assert dataset.nodata == -9999
+        assert dataset.tags()["imagery_sources"] == "gmted"
+        assert (dataset.compression.value.lower() if dataset.compression else None) == (
+            compress.lower() if compress else None
         )
-
-        if isinstance(raster, Raster):
-            data = raster.data
-            meta = raster.meta
-
-        assert isinstance(data, np.ndarray), "Raster should be a numpy array."
-        assert isinstance(meta, dict), "Metadata should be a dictionary."
-        assert "crs" in meta, "Metadata should contain CRS."
+    assert "compress" not in raster.meta  # the raster is not modified
 
 
-def test_get_elev_raster_delete_cache(
-    mock_bbox: tuple[float, float, float, float], mock_zoom: int, mock_cache_folder: str
-) -> None:
-    """Test get_elev_raster with cache deletion."""
-    with (
-        patch("shutil.rmtree") as mock_rmtree,
-        patch("elevatr._download._get_aws_terrain") as mock_get_aws_terrain,
-        patch("elevatr._raster_ops._merge_rasters") as mock_merge_rasters,
-    ):
-        mock_get_aws_terrain.return_value = []
-        mock_merge_rasters.return_value = (np.zeros((1, 2, 2)), {"crs": "EPSG:3857"})
-
-        get_elev_raster(
-            locations=mock_bbox,
-            zoom=mock_zoom,
-            cache_folder=mock_cache_folder,
-            use_cache=True,
-            delete_cache=True,
-            verbose=False,
-        )
-
-        mock_rmtree.assert_called_once_with(mock_cache_folder)
+def test_to_tif_invalid_compression(make_raster: MakeRaster, tmp_path: Path) -> None:
+    """An unknown compression raises a ValueError."""
+    with pytest.raises(ValueError, match="Invalid compression type"):
+        make_raster().to_tif(tmp_path / "out.tif", compress="zip")
 
 
-def test_get_elev_raster_invalid_locations(mock_zoom: int) -> None:
-    """Test get_elev_raster with invalid locations."""
-    invalid_locations = "invalid"
-
-    with pytest.raises(AssertionError, match="locations must be a tuple of length 4"):
-        get_elev_raster(
-            locations=invalid_locations,  # ty: ignore[invalid-argument-type]
-            zoom=mock_zoom,
-            cache_folder="./cache",
-            use_cache=True,
-            delete_cache=True,
-            verbose=False,
-        )
+def test_to_tif_after_reprojection(make_raster: MakeRaster, tmp_path: Path) -> None:
+    """A reprojected raster is written with its new CRS."""
+    raster = make_raster().reproject("EPSG:4326")
+    raster.to_tif(tmp_path / "out.tif")
+    with rasterio.open(tmp_path / "out.tif") as dataset:
+        assert dataset.crs == "EPSG:4326"
+        assert dataset.bounds == pytest.approx(raster.bounds)
 
 
-def test_get_elev_raster_invalid_zoom(mock_bbox: tuple[float, float, float, float]) -> None:
-    """Test get_elev_raster with invalid zoom level."""
-    invalid_zoom = 20  # Out of valid range
-
-    with pytest.raises(AssertionError, match="zoom must be an integer between 0 and 14"):
-        get_elev_raster(
-            locations=mock_bbox,
-            zoom=invalid_zoom,
-            cache_folder="./cache",
-            use_cache=True,
-            delete_cache=True,
-            verbose=False,
-        )
+# ---------------------------------------------------------------- reprojection
 
 
-def test_get_elev_raster_invalid_crs(mock_bbox: tuple[float, float, float, float], mock_zoom: int) -> None:
-    """Test get_elev_raster with invalid CRS."""
-    invalid_crs = "invalid_crs"
+@pytest.mark.parametrize("dst_crs", ["EPSG:4326", "EPSG:2154", "EPSG:32631"])
+def test_reproject_keeps_the_footprint(make_raster: MakeRaster, dst_crs: str) -> None:
+    """The reprojected raster covers the whole footprint, with less than a pixel of margin, and no shift."""
+    raster = make_raster(20, 30)
+    assert raster.bounds is not None
+    expected = transform_bounds("EPSG:3857", dst_crs, *raster.bounds, densify_pts=21)
 
-    with pytest.raises(ValueError, match="Invalid CRS: invalid_crs"):
-        get_elev_raster(
-            locations=mock_bbox,
-            zoom=mock_zoom,
-            crs=invalid_crs,
-            cache_folder="./cache",
-            use_cache=True,
-            delete_cache=True,
-            verbose=False,
-        )
+    result = raster.reproject(dst_crs)
 
-
-def test_get_elev_raster_no_cache_folder(mock_bbox: tuple[float, float, float, float], mock_zoom: int) -> None:
-    """Test get_elev_raster when the cache folder does not exist."""
-    cache_folder = "./non_existing_cache"
-
-    with (
-        patch("elevatr._download._get_aws_terrain") as mock_get_aws_terrain,
-        patch("elevatr._raster_ops._merge_rasters") as mock_merge_rasters,
-    ):
-        mock_get_aws_terrain.return_value = ["tile1.tif", "tile2.tif"]
-        mock_merge_rasters.return_value = (np.zeros((1, 2, 2)), {"crs": "EPSG:3857"})
-
-        get_elev_raster(
-            locations=mock_bbox,
-            zoom=mock_zoom,
-            cache_folder=cache_folder,
-            use_cache=True,
-            delete_cache=False,
-            verbose=True,
-        )
-
-        assert Path(cache_folder).exists(), "Cache folder should be created."
-
-        shutil.rmtree(cache_folder)
+    assert result is raster
+    assert raster.crs == dst_crs
+    assert raster.bounds is not None
+    left, bottom, right, top = raster.bounds
+    assert left == pytest.approx(expected[0])
+    assert top == pytest.approx(expected[3])
+    assert 0 <= right - expected[2] < raster.resolution["x"]
+    assert 0 <= expected[1] - bottom < raster.resolution["y"]
 
 
-# Test cases for raster
+def test_reproject_fills_new_pixels_with_nodata(make_raster: MakeRaster) -> None:
+    """Pixels outside the source raster are nodata, and the values stay in the source range."""
+    raster = make_raster(40, 40, dtype="int16")
+    raster.reproject("EPSG:2154")
+    valid = raster.to_numpy(masked=True)
+    assert valid.mask.any()  # the corners of a rotated raster
+    assert valid.min() >= -50
+    assert valid.max() <= 950
+    assert raster.dtype == "int16"
 
 
-def test_raster_post_init() -> None:
-    """Test the initialization of the Raster class."""
-    data = rng.random((1, 2, 2))
-    meta = {
-        "crs": "EPSG:4326",
-        "height": 2,
-        "width": 2,
-        "dtype": "float32",
-        "nodata": -9999,
-        "transform": rasterio.transform.from_origin(0, 0, 1, 1),
-    }
-    raster = Raster(data=data, meta=meta)
-
-    assert raster.crs == "EPSG:4326"
-    assert raster.height == 2  # noqa: PLR2004
-    assert raster.width == 2  # noqa: PLR2004
-    assert raster.dtype == "float32"
-    assert raster.nodata == NO_DATA_VALUE
-    assert raster.transform == meta["transform"]
+def test_reproject_nearest_keeps_original_values(make_raster: MakeRaster) -> None:
+    """With nearest resampling, every value comes from the source."""
+    raster = make_raster(10, 10, dtype="int16")
+    source_values = set(np.unique(raster.data))
+    raster.reproject("EPSG:4326", resampling="nearest")
+    assert set(np.unique(raster.to_numpy(masked=True).compressed())) <= source_values
 
 
-def test_raster_show() -> None:
-    """Test the show method of the Raster class."""
-    data = rng.random((1, 2, 2))
-    meta = {
-        "transform": rasterio.transform.from_origin(0, 0, 1, 1),
-        "height": 2,
-        "width": 2,
-    }
-    raster = Raster(data=data, meta=meta)
+def test_reproject_float_without_nodata_uses_nan(make_raster: MakeRaster) -> None:
+    """A float raster without nodata gets NaN as nodata."""
+    raster = make_raster(20, 20, nodata=None).reproject("EPSG:2154")
+    assert raster.nodata is not None
+    assert math.isnan(raster.nodata)
 
+
+def test_reproject_to_the_same_crs_is_a_no_op(make_raster: MakeRaster) -> None:
+    """Reprojecting to the current CRS does not resample the data."""
+    raster = make_raster()
+    data = raster.data
+    assert raster.reproject("EPSG:3857").data is data
+
+
+def test_reproject_errors(make_raster: MakeRaster) -> None:
+    """Invalid CRS, invalid resampling and rasters without CRS raise a ValueError."""
+    with pytest.raises(ValueError, match="Invalid CRS"):
+        make_raster().reproject("invalid_crs")
+    with pytest.raises(ValueError, match="resampling"):
+        make_raster().reproject("EPSG:4326", resampling="magic")
+    with pytest.raises(ValueError, match="no CRS"):
+        Raster(np.zeros((2, 2)), {}).reproject("EPSG:4326")
+
+
+# ---------------------------------------------------------------- ground resolution
+
+
+def test_ground_resolution_in_web_mercator(make_raster: MakeRaster) -> None:
+    """Web Mercator meters are stretched by 1 / cos(latitude): a pixel is smaller on the ground."""
+    raster = make_raster(20, 30)
+    latitude = 45.2  # center of the test raster
+    assert raster._ground_resolution() == pytest.approx(1000 * math.cos(math.radians(latitude)), rel=0.01)
+
+
+def test_ground_resolution_in_degrees() -> None:
+    """A geographic raster has a resolution in meters, not in degrees."""
+    raster = Raster(np.zeros((10, 10)), {"crs": "EPSG:4326", "transform": from_origin(0, 0.05, 0.01, 0.01)})
+    assert raster._ground_resolution() == pytest.approx(1110, rel=0.01)
+
+
+def test_ground_resolution_without_crs() -> None:
+    """Without CRS, the units are assumed to be meters."""
+    raster = Raster(np.zeros((2, 2)), {"transform": from_origin(0, 0, 30, 30)})
+    assert raster._ground_resolution() == 30
+    with pytest.raises(ValueError, match="no transform"):
+        Raster(np.zeros((2, 2)), {})._ground_resolution()
+
+
+# ---------------------------------------------------------------- display
+
+
+def test_show_returns_the_axes(make_raster: MakeRaster) -> None:
+    """show() draws the image with its colorbar and returns the axes."""
     with patch("matplotlib.pyplot.show") as mock_show:
-        raster.show(cmap="viridis", clip_zero=True)
-        mock_show.assert_called_once()
+        ax = make_raster().show()
+    mock_show.assert_called_once()
+    assert len(ax.figure.axes) == 2  # image and colorbar
+    plt.close("all")
 
 
-def test_raster_show_clip_zero() -> None:
-    """Test the show method with clip_zero=True."""
-    data = rng.standard_normal((1, 2, 2))  # Random data including negative values
-    meta = {
-        "transform": rasterio.transform.from_origin(0, 0, 1, 1),
-        "height": 2,
-        "width": 2,
-    }
-    raster = Raster(data=data, meta=meta)
+def _hidden_pixels(ax: Axes) -> np.ndarray:
+    image = ax.images[0].get_array()
+    assert image is not None
+    return np.isnan(np.ma.getdata(image))
 
+
+def test_show_masks_nodata_and_negative_values(make_raster: MakeRaster) -> None:
+    """Nodata pixels are always hidden, negative values only with clip_zero."""
+    raster = make_raster(4, 4)
+    raster.data[0, 0] = -9999
+    with patch("matplotlib.pyplot.show"):
+        hidden = _hidden_pixels(raster.show())
+        assert hidden[0, 0]
+        assert hidden.sum() == 1
+
+        hidden = _hidden_pixels(raster.show(clip_zero=True))
+        assert hidden.sum() == np.count_nonzero(raster.data < 0)
+    plt.close("all")
+
+
+def test_show_on_given_axes(make_raster: MakeRaster, tmp_path: Path) -> None:
+    """With ax, the image is drawn on it, saved if asked, and plt.show() is left to the caller."""
+    fig, ax = plt.subplots()
     with patch("matplotlib.pyplot.show") as mock_show:
-        raster.show(cmap="viridis", clip_zero=True)
-        clipped_data = np.where(data[0] < 0, np.nan, data[0])
-        assert np.array_equal(raster.to_numpy()[raster.to_numpy() >= 0], clipped_data[clipped_data >= 0])
-        mock_show.assert_called_once()
-
-
-def test_raster_to_numpy() -> None:
-    """Test the to_numpy method of the Raster class."""
-    data = rng.random((1, 2, 2))
-    meta = {
-        "transform": rasterio.transform.from_origin(0, 0, 1, 1),
-        "height": 2,
-        "width": 2,
-    }
-    raster = Raster(data=data, meta=meta)
-
-    np_array = raster.to_numpy()
-    assert isinstance(np_array, np.ndarray)
-    assert np.array_equal(np_array, data[0])
-
-
-def test_raster_to_tif() -> None:
-    """Test the to_tif method of the Raster class."""
-    data = rng.random((1, 2, 2), dtype=np.float32)
-    meta = {
-        "driver": "GTiff",
-        "height": 2,
-        "width": 2,
-        "count": 1,
-        "dtype": "float32",
-        "crs": "EPSG:4326",
-        "transform": rasterio.transform.from_origin(1, 0, 1, 1),
-    }
-    raster = Raster(data=data, meta=meta)
-
-    with tempfile.NamedTemporaryFile(suffix=".tif", delete=False) as temp_tif:
-        temp_tif.close()
-        raster.to_tif(temp_tif.name)
-        assert Path(temp_tif.name).exists()
-
-        assert Path(temp_tif.name).exists()
-
-        with rasterio.open(temp_tif.name) as src:
-            read_data = src.read(1)
-            assert np.array_equal(read_data, data[0])
-            assert src.crs.to_string() == "EPSG:4326"
-            assert src.meta["dtype"] == "float32"
-
-    Path(temp_tif.name).unlink()
-
-
-def test_raster_to_tif_invalid_compression() -> None:
-    """Test the to_tif method of the Raster class with an invalid compression format."""
-    data = rng.random((1, 2, 2), dtype=np.float32)
-    meta = {
-        "driver": "GTiff",
-        "height": 2,
-        "width": 2,
-        "count": 1,
-        "dtype": "float32",
-        "crs": "EPSG:4326",
-        "transform": rasterio.transform.from_origin(1, 0, 1, 1),
-    }
-    raster = Raster(data=data, meta=meta)
-
-    with tempfile.NamedTemporaryFile(suffix=".tif", delete=False) as temp_tif:
-        temp_tif.close()
-        with pytest.raises(
-            ValueError,
-            match=r"Invalid compression type: invalid_compression. Valid options are",
-        ):
-            raster.to_tif(temp_tif.name, compress="invalid_compression")
-
-
-@pytest.fixture
-def mock_raster_data() -> tuple[np.ndarray, dict]:
-    """
-    Fixture to provide mock raster data and metadata.
-
-    Returns:
-        tuple[np.ndarray, dict]: A tuple containing raster data and metadata.
-
-    """
-    data = rng.random((1, 2, 2), dtype=np.float32)
-    meta = {
-        "driver": "GTiff",
-        "height": 2,
-        "width": 2,
-        "count": 1,
-        "dtype": "float32",
-        "crs": "EPSG:3857",
-        "transform": rasterio.transform.from_origin(1, 0, 1, 1),
-    }
-    return data, meta
-
-
-def test_raster_save_and_load(mock_raster_data: tuple[np.ndarray, dict]) -> None:
-    """Test saving and loading raster data to and from a GeoTIFF file."""
-    data, meta = mock_raster_data
-    raster = Raster(data=data, meta=meta)
-
-    with tempfile.NamedTemporaryFile(suffix=".tif", delete=False) as temp_tif:
-        temp_tif.close()
-        raster.to_tif(temp_tif.name)
-
-        with rasterio.open(temp_tif.name) as src:
-            loaded_data = src.read(1)
-            assert np.array_equal(loaded_data, raster.to_numpy())
-            assert src.meta["crs"] == raster.meta["crs"]
-
-    Path(temp_tif.name).unlink()
-
-
-def test_raster_to_obj(mock_raster_data: tuple[np.ndarray, dict]) -> None:
-    """Test the to_obj method of the Raster class."""
-    data, meta = mock_raster_data
-    raster = Raster(data=data, meta=meta)
-
-    with tempfile.NamedTemporaryFile(suffix=".obj", delete=False) as temp_obj:
-        temp_obj.close()
-        raster.to_obj(temp_obj.name, clip_zero=True, zscale=2.0, solid=True)
-
-        obj_content = Path(temp_obj.name).read_text(encoding="utf-8")
-        assert "v 0 1" in obj_content  # Check vertices
-        assert "v 1 0" in obj_content
-        assert "f 1 3 4 2" in obj_content  # Check faces
-
-    Path(temp_obj.name).unlink()
-
-
-def test_raster_to_obj_with_texture(mock_raster_data: tuple[np.ndarray, dict]) -> None:
-    """Test the to_obj method of the Raster class with texture."""
-    data, meta = mock_raster_data
-    raster = Raster(data=data, meta=meta)
-
-    with (
-        tempfile.NamedTemporaryFile(suffix=".obj", delete=False) as temp_obj,
-        tempfile.NamedTemporaryFile(suffix=".png", delete=False) as temp_texture,
-    ):
-        temp_obj.close()
-        temp_texture.close()
-
-        # Create a dummy texture file
-        Path(temp_texture.name).write_bytes(b"\x89PNG\r\n\x1a\n")
-
-        raster.to_obj(
-            temp_obj.name,
-            clip_zero=True,
-            zscale=2.0,
-            solid=True,
-            texture_path=temp_texture.name,
+        result = make_raster().show(
+            ax=ax, show_extras=False, cmap=plt.get_cmap("terrain"), file_path=tmp_path / "a.png"
         )
-
-        obj_content = Path(temp_obj.name).read_text(encoding="utf-8")
-        assert "v 0 1" in obj_content  # Check vertices
-        assert "v 1 0" in obj_content
-        assert "f 1/1 3/3 4/4 2/2" in obj_content  # Check faces with texture coordinates
-        assert "mtllib" in obj_content  # Check material library
-
-        mtl_content = Path(temp_obj.name.replace(".obj", ".mtl")).read_text(encoding="utf-8")
-        assert "newmtl material_0" in mtl_content
-        assert f"map_Kd {temp_texture.name}" in mtl_content
-
-    Path(temp_obj.name).unlink()
-    Path(temp_texture.name).unlink()
-    Path(temp_obj.name.replace(".obj", ".mtl")).unlink()
+    mock_show.assert_not_called()
+    assert result is ax
+    assert (tmp_path / "a.png").exists()
+    assert plt.get_cmap("terrain").get_bad()[3] == 0  # the registered colormap is not modified
+    plt.close(fig)
 
 
-def test_download_basemap(mock_raster_data: tuple[np.ndarray, dict], tmp_path: Path) -> None:
-    """Test the _download_basemap method of the Raster class."""
-    data, meta = mock_raster_data
-    raster = Raster(data=data, meta=meta)
-    raster.bounds = (-122.5, 37.5, -122.0, 38.0)
-    file_path = tmp_path / "basemap.png"
-
-    raster._download_basemap(file_path=str(file_path), zoom="auto")  # noqa: SLF001
-
-    assert file_path.exists(), "Basemap image should be saved."
-
-    Path(file_path).unlink()
-
-
-def test_quit(mock_raster_data: tuple[np.ndarray, dict]) -> None:
-    """Test the quit method of the Raster class."""
-    # Create a temporary directory to act as the cache folder
-    temp_dir = tempfile.mkdtemp()
-
-    try:
-        # Ensure the directory exists
-        assert Path(temp_dir).exists(), "Temporary directory should exist."
-
-        # Create a Raster object (assuming the quit method is part of this class)
-        data, meta = mock_raster_data
-        raster = Raster(data, meta)
-
-        # Call the quit method
-        raster.quit(cache_folder=temp_dir)
-
-        # Verify the directory has been deleted
-        assert not Path(temp_dir).exists(), "Temporary directory should be deleted."
-    finally:  # pragma: no cover
-        # Ensure the temporary directory is deleted
-        if Path(temp_dir).exists():
-            shutil.rmtree(temp_dir)
+def test_quit_is_deprecated_and_safe(tmp_path: Path) -> None:
+    """Raster.quit() still clears the cache, without deleting other files."""
+    (tmp_path / "geotiff_1_0_0.tif").write_text("x")
+    (tmp_path / "keep.txt").write_text("x")
+    with pytest.deprecated_call():
+        Raster.quit(cache_folder=tmp_path)
+    assert [path.name for path in tmp_path.iterdir()] == ["keep.txt"]

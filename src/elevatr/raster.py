@@ -1,204 +1,370 @@
 # Copyright (c) 2025 Titouan Le Gourrierec
-"""Module for managing raster data, including visualization, exporting, reprojection, and 3D rendering."""
+"""The Raster class: an elevation grid with its georeferencing, and tools to display, export and reproject it."""
+
+from __future__ import annotations
 
 import hashlib
-import logging
 import shutil
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+import warnings
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
+import pyproj
 import rasterio
 from mpl_toolkits.axes_grid1 import make_axes_locatable
-from pyproj import CRS
+from pyproj import Geod, Transformer
+from rasterio import CRS
 from rasterio.plot import plotting_extent
+from rasterio.transform import array_bounds
 
-from . import settings
-from ._raster_ops import _reproject_raster
+from ._cache import clear_cache, resolve_cache_folder
+from ._logging import report
+from ._mesh import write_obj
+from ._raster_ops import reproject_data
+from ._render3d import check_3d_dependencies, download_basemap, render_mesh
+from ._validation import validate_crs, validate_resampling
 
 
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import matplotlib.colors as mcolors
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
-@dataclass
+VALID_COMPRESSIONS = (None, "lzw", "packbits", "deflate", "zstd", "lzma")
+# Keys of the rasterio profile written to GeoTIFF files.
+_PROFILE_KEYS = ("driver", "dtype", "count", "height", "width", "crs", "transform", "nodata")
+_WEB_MERCATOR = CRS.from_epsg(3857)
+_GEOD = Geod(ellps="WGS84")
+
+
+def _short_hash(*parts: object) -> str:
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(part if isinstance(part, bytes) else repr(part).encode())
+    return digest.hexdigest()[:20]
+
+
 class Raster:
-    """A class to manage raster data."""
+    """
+    A single-band elevation raster and its georeferencing.
 
-    data: np.ndarray
-    meta: dict[str, Any]
-    driver: str = field(init=False, default="GTiff")
-    crs: Any | None = field(init=False)
-    height: int | None = field(init=False)
-    width: int | None = field(init=False)
-    count: int = field(init=False, default=1)
-    dtype: str | None = field(init=False)
-    nodata: Any | None = field(init=False)
-    transform: Any | None = field(init=False)
-    bounds: tuple[float, float, float, float] | None = field(init=False)
-    resolution: dict[str, Any] | None = field(init=False)
-    imagery_sources: str | None = field(init=False)
+    Rasters are usually created by :func:`elevatr.get_elev_raster`, but they can also be built from any array and
+    rasterio profile.
 
-    def __post_init__(self) -> None:
-        """Post-initialization method."""
-        self.data = self.data[0]
-        self.crs = self.meta.get("crs", None)
-        self.height = self.meta.get("height", None)
-        self.width = self.meta.get("width", None)
-        self.dtype = self.meta.get("dtype", None)
-        self.nodata = self.meta.get("nodata", None)
-        self.transform = self.meta.get("transform", None)
-        if self.transform is not None and self.height is not None and self.width is not None:
-            self.bounds = (
-                float(self.transform[2]),
-                float(self.transform[5] + self.height * self.transform[4]),
-                float(self.transform[2] + self.width * self.transform[0]),
-                float(self.transform[5]),
-            )
-        else:
-            self.bounds = None
-        self.resolution = self._resolution()
-        self.imagery_sources = self.meta.get("imagery_sources", None)
+    Args:
+        data (np.ndarray): The elevation grid, with shape ``(height, width)`` or ``(1, height, width)``.
+        meta (dict[str, Any]): A rasterio profile, with at least ``crs`` and ``transform`` for georeferencing.
+        imagery_sources (str | None, optional): The data sources of the raster, such as ``"etopo1, gmted"``.
 
-    def _resolution(self) -> dict[str, Any]:
+    Raises:
+        ValueError: If ``data`` is not a single-band grid.
+
+    Examples:
+        >>> import elevatr as elv
+        >>> raster = elv.get_elev_raster((6.8, 45.8, 6.9, 45.9), zoom=10)
+        >>> raster.show(cmap="terrain")
+        >>> raster.to_tif("mont_blanc.tif")
+
+    """
+
+    def __init__(self, data: np.ndarray, meta: dict[str, Any], imagery_sources: str | None = None) -> None:
+        """Create a raster from an array and a rasterio profile."""
+        meta = dict(meta)
+        sources = meta.pop("imagery_sources", None)
+        meta.pop("bounds", None)  # derived from the transform, and not a valid GeoTIFF creation option
+        meta.setdefault("driver", "GTiff")
+        self.meta: dict[str, Any] = meta
+        self.data = data
+        self.imagery_sources: str | None = imagery_sources if imagery_sources is not None else sources
+
+    # ------------------------------------------------------------------ data and metadata
+
+    @property
+    def data(self) -> np.ndarray:
+        """The elevation grid, with shape ``(height, width)``."""
+        return self._data
+
+    @data.setter
+    def data(self, value: np.ndarray) -> None:
+        array = np.asarray(value)
+        if array.ndim == 3 and array.shape[0] == 1:  # noqa: PLR2004
+            array = array[0]
+        if array.ndim != 2:  # noqa: PLR2004
+            msg = f"Raster data must be a single-band grid of shape (height, width), got shape {array.shape}."
+            raise ValueError(msg)
+        self._data = array
+        self.meta.update(count=1, height=array.shape[0], width=array.shape[1], dtype=array.dtype.name)
+
+    @property
+    def driver(self) -> str:
+        """The GDAL driver used to write the raster."""
+        return self.meta["driver"]
+
+    @property
+    def count(self) -> int:
+        """The number of bands, always 1."""
+        return 1
+
+    @property
+    def height(self) -> int:
+        """The number of rows."""
+        return self._data.shape[0]
+
+    @property
+    def width(self) -> int:
+        """The number of columns."""
+        return self._data.shape[1]
+
+    @property
+    def dtype(self) -> str:
+        """The data type of the values, such as ``"int16"``."""
+        return self._data.dtype.name
+
+    @property
+    def crs(self) -> Any | None:  # noqa: ANN401
+        """The coordinate reference system, or None if unknown."""
+        return self.meta.get("crs")
+
+    @property
+    def transform(self) -> Any | None:  # noqa: ANN401
+        """The affine transform from pixel to CRS coordinates, or None if unknown."""
+        return self.meta.get("transform")
+
+    @property
+    def nodata(self) -> float | None:
+        """The value of missing pixels, or None if every pixel is valid."""
+        return self.meta.get("nodata")
+
+    @property
+    def bounds(self) -> tuple[float, float, float, float] | None:
+        """``(min_x, min_y, max_x, max_y)`` in the raster CRS."""
+        if self.transform is None:
+            return None
+        west, south, east, north = array_bounds(self.height, self.width, self.transform)
+        return float(west), float(south), float(east), float(north)
+
+    @property
+    def resolution(self) -> dict[str, Any]:
+        """The pixel size: ``{"x": ..., "y": ..., "unit": ...}``, in the units of the CRS."""
         if self.transform is None:
             return {"x": None, "y": None, "unit": "unknown"}
-        resolution = (abs(self.transform[0]), abs(self.transform[4]))
+        unit = pyproj.CRS.from_user_input(self.crs).axis_info[0].unit_name if self.crs else "unknown"
+        return {"x": abs(self.transform.a), "y": abs(self.transform.e), "unit": unit}
 
-        if self.crs:
-            crs_obj = CRS.from_user_input(self.crs)
-            resolution_unit = crs_obj.axis_info[0].unit_name
-        else:
-            resolution_unit = "unknown"
+    def __repr__(self) -> str:
+        """Return a short description of the raster."""
+        crs = self.crs.to_string() if hasattr(self.crs, "to_string") else self.crs
+        res = self.resolution
+        resolution = f"{res['x']:.6g} {res['unit']}" if res["x"] is not None else "unknown"
+        return (
+            f"Raster(shape=({self.height}, {self.width}), dtype={self.dtype}, crs={crs}, "
+            f"resolution={resolution}, bounds={self.bounds})"
+        )
 
-        return {"x": resolution[0], "y": resolution[1], "unit": resolution_unit}
+    def copy(self) -> Raster:
+        """
+        Return a copy of the raster.
+
+        Returns:
+            Raster: A raster with its own copy of the data and metadata.
+
+        """
+        return Raster(self._data.copy(), dict(self.meta), self.imagery_sources)
+
+    def _valid_mask(self) -> np.ndarray:
+        """Return a boolean grid, True where the pixel holds a value."""
+        valid = np.ones(self._data.shape, dtype=bool)
+        if np.issubdtype(self._data.dtype, np.floating):
+            valid &= ~np.isnan(self._data)
+        if self.nodata is not None and not np.isnan(self.nodata):
+            valid &= self._data != self.nodata
+        return valid
+
+    def _elevation(self, *, clip_zero: bool) -> np.ndarray:
+        """Return the data as float32, with NaN for missing pixels and, if ``clip_zero``, for negative values."""
+        data = self._data.astype(np.float32)
+        data[~self._valid_mask()] = np.nan
+        if clip_zero:
+            data[data < 0] = np.nan
+        return data
+
+    # ------------------------------------------------------------------ export
+
+    @overload
+    def to_numpy(self, *, masked: Literal[False] = False) -> np.ndarray: ...
+
+    @overload
+    def to_numpy(self, *, masked: Literal[True]) -> np.ma.MaskedArray: ...
+
+    def to_numpy(self, *, masked: bool = False) -> np.ndarray | np.ma.MaskedArray:
+        """
+        Return the raster data as a NumPy array.
+
+        Args:
+            masked (bool, optional): If True, return a masked array where missing pixels (``nodata``) are masked.
+
+        Returns:
+            np.ndarray: The elevation grid, with shape ``(height, width)``.
+
+        """
+        if masked:
+            return np.ma.masked_array(self._data, mask=~self._valid_mask())
+        return self._data
+
+    def to_tif(self, path: str | Path, compress: str | None = None) -> None:
+        """
+        Write the raster to a GeoTIFF file.
+
+        Args:
+            path (str | Path): The file to write.
+            compress (str | None, optional): The compression, by default None. Options are:
+
+                - None: no compression
+                - "lzw": Lempel-Ziv-Welch, lossless, good for general use
+                - "packbits": simple and fast, but less efficient
+                - "deflate": lossless, balances speed and compression ratio
+                - "zstd": lossless, high compression ratio and fast decompression
+                - "lzma": lossless, very high compression ratio but slower
+
+        Raises:
+            ValueError: If the compression is not valid.
+
+        """
+        if isinstance(compress, str):
+            compress = compress.lower()
+        if compress not in VALID_COMPRESSIONS:
+            msg = f"Invalid compression type: {compress}. Valid options are {list(VALID_COMPRESSIONS)}"
+            raise ValueError(msg)
+
+        profile = {key: self.meta[key] for key in _PROFILE_KEYS if self.meta.get(key) is not None}
+        if compress is not None:
+            profile["compress"] = compress
+
+        with rasterio.open(path, "w", **profile) as dst:
+            dst.write(self._data, 1)
+            if self.imagery_sources:
+                dst.update_tags(imagery_sources=self.imagery_sources)
+
+    # ------------------------------------------------------------------ processing
+
+    def reproject(self, crs: object, *, resampling: str = "bilinear") -> Raster:
+        """
+        Reproject the raster to another coordinate reference system, in place.
+
+        Args:
+            crs (object): The target CRS, such as ``"EPSG:4326"``, an EPSG code or a ``pyproj.CRS``.
+            resampling (str, optional): The resampling method of ``rasterio.enums.Resampling``, by default
+                ``"bilinear"``. Use ``"nearest"`` to keep the original values.
+
+        Returns:
+            Raster: The raster itself, to chain calls. Use ``raster.copy().reproject(...)`` to keep the original.
+
+        Raises:
+            ValueError: If the CRS or the resampling method is invalid, or if the raster is not georeferenced.
+
+        """
+        dst_crs = validate_crs(crs)
+        method = validate_resampling(resampling)
+        if self.crs is None or self.transform is None:
+            msg = "The raster has no CRS or transform: it cannot be reprojected."
+            raise ValueError(msg)
+        if CRS.from_user_input(self.crs) == dst_crs:
+            return self
+
+        data, self.meta = reproject_data(self._data, self.meta, dst_crs, method)
+        self.data = data
+        return self
+
+    def _ground_resolution(self) -> float:
+        """
+        Return the size of a pixel on the ground, in meters, at the center of the raster.
+
+        Unlike :attr:`resolution`, this is correct for geographic CRS (degrees) and for Web Mercator, whose meters
+        are stretched away from the equator.
+
+        """
+        if self.transform is None:
+            msg = "The raster has no transform: its resolution is not defined."
+            raise ValueError(msg)
+        if self.crs is None:  # assume the units are meters
+            return (abs(self.transform.a) + abs(self.transform.e)) / 2
+
+        to_lonlat = Transformer.from_crs(self.crs, "EPSG:4326", always_xy=True)
+        a, b, c, d, e, f = tuple(self.transform)[:6]
+        row, col = self.height / 2, self.width / 2
+        pixels = [(col, row), (col + 1, row), (col, row + 1)]
+        points = [(c + a * x + b * y, f + d * x + e * y) for x, y in pixels]
+        (lon0, lat0), (lon1, lat1), (lon2, lat2) = (to_lonlat.transform(x, y) for x, y in points)
+        dx = _GEOD.inv(lon0, lat0, lon1, lat1)[2]
+        dy = _GEOD.inv(lon0, lat0, lon2, lat2)[2]
+        return float((dx + dy) / 2)
+
+    # ------------------------------------------------------------------ 2D display
 
     def show(
         self,
         cmap: str | mcolors.Colormap | None = "viridis",
-        figsize: tuple | None = (10, 10),
+        figsize: tuple[float, float] | None = (10, 10),
         *,
-        clip_zero: bool | None = False,
+        clip_zero: bool = False,
         clip_color: str | None = "white",
-        show_extras: bool | None = True,
-        file_path: str | None = None,
-        **kwargs,  # noqa: ANN003
-    ) -> None:
+        show_extras: bool = True,
+        file_path: str | Path | None = None,
+        ax: Axes | None = None,
+        **kwargs: Any,  # noqa: ANN401
+    ) -> Axes:
         """
-        Display the raster data as an image.
+        Display the raster as an image.
+
+        Missing pixels (``nodata``) are drawn with ``clip_color``.
 
         Args:
-            cmap (str, optional): The colormap to use for the image, by default "viridis".
-            figsize (tuple, optional): The size of the figure, by default (10, 10).
-            clip_zero (bool, optional): Whether to clip negative values to zero, by default False.
-            clip_color (str, optional): The color to use for clipped values, by default "white".
-            show_extras (bool, optional): Whether to show the colorbar and axis, by default True.
-            file_path (str, optional): The path to save the image to, by default None.
-            **kwargs (dict, optional): Additional keyword arguments to pass to `matplotlib.pyplot.imshow`.
+            cmap (str | Colormap | None, optional): The colormap, by default "viridis".
+            figsize (tuple[float, float] | None, optional): The size of the figure, by default (10, 10). Ignored
+                when ``ax`` is given.
+            clip_zero (bool, optional): Whether to hide values below 0 (sea), by default False.
+            clip_color (str | None, optional): The color of hidden and missing pixels, by default "white".
+            show_extras (bool, optional): Whether to show the colorbar and the axes, by default True.
+            file_path (str | Path | None, optional): Save the image to this file, by default None.
+            ax (Axes | None, optional): Draw on these axes instead of a new figure. ``plt.show()`` is then left to
+                the caller.
+            **kwargs: Other arguments passed to ``matplotlib.pyplot.imshow``.
+
+        Returns:
+            Axes: The axes of the image.
 
         """
-        data = np.where(self.data < 0, np.nan, self.data) if clip_zero else self.data
+        data = self._elevation(clip_zero=clip_zero)
+        colormap = plt.get_cmap(cmap).with_extremes(bad=clip_color or "white")
 
-        cmap = plt.get_cmap(cmap) if isinstance(cmap, str) else cmap
-        if cmap is not None:
-            color = clip_color if clip_color is not None else "white"
-            cmap.set_bad(color=color)
+        own_figure = ax is None
+        if ax is None:
+            fig, ax = plt.subplots(figsize=figsize)
+        else:
+            fig = cast("Figure", ax.figure)
 
-        extent = plotting_extent(self.data, self.transform)
-        fig, ax = plt.subplots(figsize=figsize)
-        cax = ax.imshow(data, extent=extent, cmap=cmap, **kwargs)
+        extent = plotting_extent(data, self.transform) if self.transform is not None else None
+        image = ax.imshow(data, extent=extent, cmap=colormap, **kwargs)
 
         if show_extras:
             divider = make_axes_locatable(ax)
-            cax_cb = divider.append_axes("right", size="3%", pad=0.05)
-            fig.colorbar(cax, cax=cax_cb)
-            ax.set_axis_on()
-        else:  # pragma: no cover
+            colorbar_axes = divider.append_axes("right", size="3%", pad=0.05)
+            fig.colorbar(image, cax=colorbar_axes)
+        else:
             ax.axis("off")
 
-        if file_path:  # pragma: no cover
-            plt.savefig(file_path, bbox_inches="tight", pad_inches=0, dpi=300)
+        if file_path:
+            fig.savefig(file_path, bbox_inches="tight", pad_inches=0, dpi=300)
 
-        plt.show()
+        if own_figure:
+            plt.show()
+        return ax
 
-    def to_numpy(self) -> np.ndarray:
-        """
-        Return the raster data as a NumPy array.
-
-        Returns:
-            np.ndarray: The raster data as a NumPy array.
-
-        """
-        return self.data
-
-    def to_tif(self, path: str, compress: str | None = None) -> None:
-        """
-        Write the raster data to a GeoTIFF file.
-
-        Args:
-            path (str): The path to write the GeoTIFF file.
-            compress (str, optional): The compression type to use for the GeoTIFF file, by default None. Options are:
-                - None: no compression
-                - "lzw": Lempel-Ziv-Welch (LZW) compression, lossless, good for general use
-                - "packbits": PackBits compression, simple and fast, but less efficient
-                - "deflate": DEFLATE compression, lossless, balances speed and compression ratio
-                - "zstd": Zstandard compression, lossless, high compression ratio and fast decompression
-                - "lzma": LZMA compression, lossless, very high compression ratio but slower
-
-        Raises:
-            ValueError: If an invalid compression type is provided.
-
-        """
-        valid_compressions = [None, "lzw", "packbits", "deflate", "zstd", "lzma"]
-        if compress not in valid_compressions:
-            msg = f"Invalid compression type: {compress}. Valid options are {valid_compressions}"
-            raise ValueError(msg)
-
-        self.meta.update(compress=compress)
-        # Extract imagery_sources before opening the file, as it's not a valid GTiff creation option
-        imagery_sources = self.meta.pop("imagery_sources", None)
-
-        with rasterio.open(path, "w", **self.meta) as dst:
-            dst.write(self.data, 1)
-            # Write imagery_sources as a tag instead of a creation option
-            if imagery_sources:
-                dst.update_tags(imagery_sources=imagery_sources)
-
-        # Restore imagery_sources to meta for consistency
-        if imagery_sources:
-            self.meta["imagery_sources"] = imagery_sources
-
-    def reproject(self, crs: str) -> None:
-        """
-        Reproject raster data to the desired CRS.
-
-        Args:
-            crs (str): The target coordinate reference system (CRS) to reproject the raster to.
-
-        Notes:
-        This method updates the class attributes in place. The original raster data is overwritten.
-
-        """
-        if self.crs != crs:
-            self.data, self.meta = _reproject_raster(self.data, self.meta, crs)
-
-            # Update the class attributes
-            self.crs = self.meta["crs"]
-            self.transform = self.meta["transform"]
-            self.height, self.width = self.meta["height"], self.meta["width"]
-            if self.transform is not None and self.height is not None and self.width is not None:
-                self.bounds = (
-                    float(self.transform[2]),
-                    float(self.transform[5] + self.height * self.transform[4]),
-                    float(self.transform[2] + self.width * self.transform[0]),
-                    float(self.transform[5]),
-                )
-            else:
-                self.bounds = None
-            self.resolution = self._resolution()
+    # ------------------------------------------------------------------ 3D
 
     def to_obj(
         self,
@@ -210,154 +376,32 @@ class Raster:
         texture_path: str | Path | None = None,
     ) -> None:
         """
-        Write the raster data to an OBJ file.
+        Write the raster as a 3D mesh in a Wavefront OBJ file.
+
+        The x and y coordinates are in pixels, and the elevations are converted to the same unit with the size of
+        a pixel on the ground, so that ``zscale=1`` gives true proportions.
 
         Args:
-            output_path (str): The path to write the OBJ file.
-            clip_zero (bool, optional): Whether to clip negative values to zero (sea level), by default False.
-            zscale (float, optional): The scaling factor to apply to the z-axis. Decrease to attenuate elevation and
-                increase to accentuate it, by default 1.0.
-            solid (bool, optional): Whether to add a base below the surface to create a solid object, by default False.
-            texture_path (str | Path | None, optional): The path to the texture image file, by default None.
+            output_path (str | Path): The OBJ file to write.
+            clip_zero (bool, optional): Whether to set values below 0 (sea) to 0, by default False.
+            zscale (float, optional): Vertical exaggeration: decrease to attenuate the relief, increase to
+                accentuate it, by default 1.0.
+            solid (bool, optional): Whether to close the surface with walls and a flat base, to make a solid
+                object (for 3D printing for example), by default False.
+            texture_path (str | Path | None, optional): An image draped over the surface. A ``.mtl`` material file
+                is written next to the OBJ file. By default None.
 
         Raises:
-            ValueError: If the resolution is not defined.
+            ValueError: If the raster has no transform, or is smaller than 2 x 2 pixels.
 
         """
-        data = np.where(self.data < 0, np.nan, self.data) if clip_zero else self.data
+        elevation = self._elevation(clip_zero=False)
+        if clip_zero:
+            elevation = np.maximum(elevation, 0)  # NaN (missing pixels) are kept
+        z_factor = zscale / self._ground_resolution()
+        write_obj(elevation, output_path, z_factor=z_factor, solid=solid, texture_path=texture_path)
 
-        if self.resolution:
-            res = (self.resolution["x"] + self.resolution["y"]) / 2
-            zscale = (1 / res) * zscale
-        else:  # pragma: no cover
-            msg = "Resolution is not defined."
-            raise ValueError(msg)
-
-        height, width = data.shape
-        min_z = np.nanmin(data) * zscale if solid else 0  # Minimum z-value
-
-        with Path(output_path).open("w", encoding="utf-8") as f:
-            # Write vertices
-            for y in range(height):
-                for x in range(width):
-                    z = data[y, x] * zscale
-                    if np.isnan(z):  # pragma: no cover
-                        z = 0  # Handle NaN values
-                    f.write(f"v {x} {height - 1 - y} {z}\n")  # Invert y-axis
-
-            if solid:
-                # Write base vertices
-                for y in range(height):
-                    for x in range(width):
-                        f.write(f"v {x} {height - 1 - y} {min_z}\n")  # Base vertex
-
-            # Write texture coordinates if texture_path is provided
-            if texture_path:
-                for y in range(height):
-                    for x in range(width):
-                        u = x / (width - 1)
-                        v = (height - 1 - y) / (height - 1)
-                        f.write(f"vt {u} {v}\n")
-
-            # Write faces
-            for y in range(height - 1):
-                for x in range(width - 1):
-                    v1 = y * width + x + 1
-                    v2 = v1 + 1
-                    v3 = v1 + width
-                    v4 = v3 + 1
-                    if texture_path:
-                        f.write(f"f {v1}/{v1} {v3}/{v3} {v4}/{v4} {v2}/{v2}\n")
-                    else:
-                        f.write(f"f {v1} {v3} {v4} {v2}\n")
-
-            if solid:
-                base_offset = height * width
-                # Write side faces
-                for y in range(height - 1):
-                    for x in range(width - 1):
-                        v1 = y * width + x + 1
-                        v2 = v1 + 1
-                        v3 = v1 + width
-                        v4 = v3 + 1
-                        bv1 = v1 + base_offset
-                        bv2 = v2 + base_offset
-                        bv3 = v3 + base_offset
-                        bv4 = v4 + base_offset
-                        f.write(f"f {v1} {v2} {bv2} {bv1}\n")
-                        f.write(f"f {v2} {v4} {bv4} {bv2}\n")
-                        f.write(f"f {v4} {v3} {bv3} {bv4}\n")
-                        f.write(f"f {v3} {v1} {bv1} {bv3}\n")
-
-                # Write bottom face
-                bottom_vertices = [
-                    (0, 0),
-                    (width - 1, 0),
-                    (width - 1, height - 1),
-                    (0, height - 1),
-                ]
-                bottom_indices = [y * width + x + 1 + base_offset for x, y in bottom_vertices]
-                f.write(f"f {' '.join(map(str, bottom_indices))}\n")
-
-        # Write the material file if texture_path is provided
-        if texture_path:
-            mtl_path = str(output_path).replace(".obj", ".mtl")
-            with Path(mtl_path).open("w", encoding="utf-8") as mtl_file:
-                mtl_file.write("newmtl material_0\n")
-                mtl_file.write(f"map_Kd {texture_path}\n")
-            with Path(output_path).open("a", encoding="utf-8") as f:
-                f.write(f"mtllib {mtl_path}\n")
-
-    def _download_basemap(
-        self,
-        file_path: str | Path,
-        zoom: str | int = "auto",
-    ) -> None:
-        """
-        Download a basemap image of the raster data extent.
-
-        Parameters
-        ----------
-        file_path : str | Path
-            The path to save the basemap image to.
-        zoom : Union[str, int], optional
-            The zoom level of the basemap image, by default 'auto'. Big zoom levels will result in
-            higher resolution images.
-
-        Raises
-        ------
-        ValueError
-            If the raster bounds are not defined.
-
-        """
-        try:
-            import contextily as ctx
-            import geopandas
-            from shapely.geometry import box
-        except ImportError as e:
-            msg = "3D visualization requires extra dependencies. Install them with: pip install elevatr[3d]"
-            raise ImportError(msg) from e
-
-        basemap_bounds = self.bounds
-        if basemap_bounds is None:
-            msg = "Raster bounds are not defined. Cannot download basemap."
-            raise ValueError(msg)
-        basemap_bounds = box(*basemap_bounds)
-
-        gdf = geopandas.GeoDataFrame({"geometry": [basemap_bounds]}, crs="EPSG:3857")
-        bounds = gdf.bounds
-
-        fig, ax = plt.subplots()
-        ax.set_xlim(bounds["minx"][0], bounds["maxx"][0])
-        ax.set_ylim(bounds["miny"][0], bounds["maxy"][0])
-        ax.axis("off")
-
-        ctx.add_basemap(ax, source=ctx.providers.Esri.WorldImagery, attribution=False, zoom=zoom)  # ty: ignore[unresolved-attribute]
-
-        plt.savefig(file_path, bbox_inches="tight", pad_inches=0, dpi=300)
-        plt.close(fig)
-
-    def show_3d(
+    def show_3d(  # pragma: no cover - needs network access and an OpenGL context
         self,
         *,
         clip_zero: bool = False,
@@ -370,156 +414,106 @@ class Raster:
         theta: float = 0,
         zoom: float = 1,
         light_intensity: float = 0.5,
-        file_path: str | None = None,
+        file_path: str | Path | None = None,
         cache_folder: str | Path | None = None,
         show: bool = True,
         verbose: bool = True,
-    ) -> None:  # pragma: no cover
+    ) -> Path:
         """
-        Display the raster data as a 3D model.
+        Render the raster as a 3D model draped with a satellite image.
+
+        Requires the optional dependencies: ``pip install 'elevatr[3d]'``. The raster itself is not modified.
 
         Args:
-            clip_zero (bool, optional): Whether to clip negative values to zero (sea level), by default False.
-            zscale (float, optional): The scaling factor to apply to the z-axis. Decrease to attenuate elevation and
-                increase to accentuate it, by default 1.0.
-            solid (bool, optional): Whether to add a base below the surface to create a solid object, by default False.
-            basemap_quality (Union[str, int], optional): The zoom level of the basemap image, by default 'auto'.
-                Big zoom levels will result in higher resolution images.
-            transparent_background (bool, optional): Whether to use a transparent background for the rendered image,
-                by default False.
-            render_quality (int, optional): The quality of the rendered image, by default 5. Higher values will result
-                in higher resolution images.
-            phi (float, optional): The elevation angle in degrees, by default 30.
-            theta (float, optional): The angle of rotation around the z-axis in degrees, by default 0.
-            zoom (float, optional): The zoom level of the camera, by default 1.
-            light_intensity (float, optional): The intensity of the light source, by default 0.5.
-            file_path (str, optional): The path to save the rendered image to, by default None.
-            cache_folder (str, optional): The folder to store the cached basemap image, OBJ file, and rendered image,
-                by default settings.cache_folder. NOTE: If you want to change the cache folder, it is recommended to
-                set it with settings.cache_folder = "your_folder" just after the import to standardize the cache folder
-                across the package.
+            clip_zero (bool, optional): Whether to set values below 0 (sea) to 0, by default False.
+            zscale (float, optional): Vertical exaggeration, by default 1.0.
+            solid (bool, optional): Whether to add walls and a base below the surface, by default False.
+            basemap_quality (str | int, optional): Zoom level of the satellite image, or ``"auto"``. Higher values
+                give sharper images. By default "auto".
+            transparent_background (bool, optional): Whether the background is transparent, by default False.
+            render_quality (int, optional): Scale factor of the rendered image, by default 5.
+            phi (float, optional): Elevation angle of the camera, in degrees, by default 30.
+            theta (float, optional): Rotation of the camera around the vertical axis, in degrees, by default 0.
+            zoom (float, optional): Zoom of the camera, by default 1.
+            light_intensity (float, optional): Intensity of the light, by default 0.5.
+            file_path (str | Path | None, optional): Copy the rendered image to this file, by default None.
+            cache_folder (str | Path | None, optional): Folder for the satellite image, the 3D model and the render,
+                by default ``settings.cache_folder``.
             show (bool, optional): Whether to display the rendered image, by default True.
-            verbose (bool, optional): Whether to display progress messages, by default True.
+            verbose (bool, optional): Whether to print progress messages, by default True.
+
+        Returns:
+            Path: The rendered image, in the cache folder.
 
         Notes:
-        We use sha256 hashes to cache the basemap image, OBJ file, and rendered image. This allows us to avoid
-        downloading the same basemap image multiple times and to avoid regenerating the OBJ file and rendering the
-        image when the input parameters are the same.
+            The satellite image, the 3D model and the render are cached, under names derived from the raster data
+            and the parameters: rendering the same raster again with other camera settings is fast.
 
         """
-        cache_folder = cache_folder or settings.cache_folder
-        cache_folder = Path(cache_folder).resolve()
-        cache_folder.mkdir(exist_ok=True, parents=True)
+        check_3d_dependencies()
+        folder = resolve_cache_folder(cache_folder).resolve()
+        folder.mkdir(parents=True, exist_ok=True)
 
-        # Reproject to Web Mercator for compatibility with basemaps
-        if self.crs != "EPSG:3857":
-            self.reproject("EPSG:3857")
+        raster = self if self.crs is not None and CRS.from_user_input(self.crs) == _WEB_MERCATOR else self.copy()
+        raster.reproject(_WEB_MERCATOR)
+        bounds = raster.bounds
+        if bounds is None:
+            msg = "The raster has no transform: it cannot be displayed in 3D."
+            raise ValueError(msg)
 
-        # Download basemap image
-        basemap_hash = hashlib.sha256(
-            str(
-                {
-                    "bounds": self.bounds,
-                    "zoom": basemap_quality,
-                }
-            ).encode()
-        ).hexdigest()
-        basemap_path = cache_folder / f"basemap_{basemap_hash}.png"
+        basemap_path = folder / f"basemap_{_short_hash(bounds, basemap_quality)}.png"
         if not basemap_path.exists():
-            if verbose:
-                logger.info("Downloading basemap image...")
-            self._download_basemap(basemap_path, zoom=basemap_quality)
+            report("Downloading basemap image...", verbose=verbose)
+            download_basemap(bounds, basemap_path, zoom=basemap_quality)
 
-        # Generate OBJ file
-        obj_hash = hashlib.sha256(
-            str(
-                {
-                    "bounds": self.bounds,
-                    "clip_zero": clip_zero,
-                    "zscale": zscale,
-                    "solid": solid,
-                }
-            ).encode()
-        ).hexdigest()
-        obj_path = cache_folder / f"raster_{obj_hash}.obj"
-
+        fingerprint = _short_hash(raster.data.tobytes(), raster.data.shape, raster.transform, raster.nodata)
+        obj_path = folder / f"raster_{_short_hash(fingerprint, clip_zero, zscale, solid, basemap_path.name)}.obj"
         if not obj_path.exists():
-            if verbose:
-                logger.info("Generating 3D model...")
-            self.to_obj(
-                output_path=obj_path,
-                clip_zero=clip_zero,
-                zscale=zscale,
-                solid=solid,
-                texture_path=basemap_path,
+            report("Generating 3D model...", verbose=verbose)
+            raster.to_obj(obj_path, clip_zero=clip_zero, zscale=zscale, solid=solid, texture_path=basemap_path)
+
+        render_params = (phi, theta, zoom, light_intensity, transparent_background, render_quality)
+        render_path = folder / f"render_{_short_hash(obj_path.name, *render_params)}.png"
+        if not render_path.exists():
+            report("Rendering 3D model...", verbose=verbose)
+            render_mesh(
+                obj_path,
+                basemap_path,
+                render_path,
+                phi=phi,
+                theta=theta,
+                zoom=zoom,
+                light_intensity=light_intensity,
+                transparent_background=transparent_background,
+                render_quality=render_quality,
             )
 
-        # Display OBJ file
-        render_hash = hashlib.sha256(
-            str(
-                {
-                    "obj_path": obj_path,
-                    "basemap_path": basemap_path,
-                    "phi": phi,
-                    "theta": theta,
-                    "zoom": zoom,
-                    "light_intensity": light_intensity,
-                    "transparent_background": transparent_background,
-                    "render_quality": render_quality,
-                }
-            ).encode()
-        ).hexdigest()
-        render_path = cache_folder / f"render_{render_hash}.png"
-
-        if not Path(render_path).exists():
-            if verbose:
-                logger.info("Rendering 3D model...")
-
-            try:
-                import pyvista as pv
-            except ImportError as e:
-                msg = "3D visualization requires extra dependencies. Install them with: pip install elevatr[3d]"
-                raise ImportError(msg) from e
-
-            mesh = pv.read(obj_path)
-            texture = pv.read_texture(basemap_path)
-
-            bounds = mesh.bounds
-            x_center = (bounds[0] + bounds[1]) / 2
-            y_center = (bounds[2] + bounds[3]) / 2
-            z_center = (bounds[4] + bounds[5]) / 2
-            max_extent = max(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4])
-            camera_distance = 2 * max_extent
-
-            p = pv.Plotter(off_screen=True)
-            p.add_mesh(mesh, texture=texture)
-            p.camera.position = (x_center + camera_distance, y_center + camera_distance, z_center)
-            p.camera.focal_point = (x_center, y_center, z_center)
-            p.camera.zoom(zoom)
-            p.camera.elevation = phi
-            p.camera.azimuth = theta
-
-            light = pv.Light()
-            light.intensity = light_intensity
-            p.add_light(light)
-
-            p.screenshot(render_path, transparent_background=transparent_background, scale=render_quality)
-            p.close()
-
-        if file_path:  # pragma: no cover
+        if file_path:
             shutil.copy(render_path, file_path)
 
         if show:
-            plt.figure(figsize=(10, 10))
-            plt.imshow(plt.imread(render_path))
-            plt.axis("off")
-            plt.tight_layout()
+            fig, ax = plt.subplots(figsize=(10, 10))
+            ax.imshow(plt.imread(render_path))
+            ax.axis("off")
+            fig.tight_layout()
             plt.show()
+        return render_path
 
     @staticmethod
     def quit(*, cache_folder: str | Path | None = None) -> None:
-        """Delete the cache directory."""
-        cache_folder = cache_folder or settings.cache_folder
-        cache_folder = Path(cache_folder).resolve()
-        if cache_folder.exists():
-            shutil.rmtree(cache_folder)
+        """
+        Delete the files elevatr stored in the cache folder.
+
+        .. deprecated:: 0.6.0
+            Use :func:`elevatr.clear_cache` instead.
+
+        Args:
+            cache_folder (str | Path | None, optional): The cache folder, by default ``settings.cache_folder``.
+
+        """
+        warnings.warn(
+            "Raster.quit() is deprecated and will be removed in a future version: use elevatr.clear_cache().",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        clear_cache(cache_folder)
