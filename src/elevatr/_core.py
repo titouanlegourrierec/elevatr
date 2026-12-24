@@ -6,10 +6,10 @@ import pathlib
 import shutil
 
 from . import settings
-from .downloader import _get_aws_terrain
+from ._download import _get_aws_terrain
+from ._raster_ops import _clip_bbx, _merge_rasters
+from ._tiles import _estimate_files_size
 from .raster import Raster
-from .raster_operations import _clip_bbx, _merge_rasters
-from .utils import _estimate_files_size
 
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")

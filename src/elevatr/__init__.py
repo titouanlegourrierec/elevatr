@@ -10,7 +10,7 @@ __description__ = "A Python package to simplify downloading and processing eleva
 from importlib.metadata import version
 
 from . import settings
-from .get_elev_raster import get_elev_raster
+from ._core import get_elev_raster
 from .raster import Raster
 
 

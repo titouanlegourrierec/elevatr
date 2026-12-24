@@ -104,4 +104,4 @@ line-ending = "auto"                # Like Black, automatically detect the appro
 include-package-data = true
 
 [tool.setuptools.packages.find]
-where = ["."]
+where = ["src"]

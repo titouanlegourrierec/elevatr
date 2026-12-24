@@ -17,7 +17,7 @@ from pyproj import CRS
 from rasterio.plot import plotting_extent
 
 from . import settings
-from .raster_operations import _reproject_raster
+from ._raster_ops import _reproject_raster
 
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")

@@ -14,11 +14,11 @@ import rasterio
 import requests
 from rasterio.transform import from_origin
 
-from elevatr.downloader import _get_aws_terrain
-from elevatr.get_elev_raster import get_elev_raster
+from elevatr._core import get_elev_raster
+from elevatr._download import _get_aws_terrain
+from elevatr._raster_ops import _merge_rasters
+from elevatr._tiles import _get_tile_xy, _lonlat_to_tilenum
 from elevatr.raster import Raster
-from elevatr.raster_operations import _merge_rasters
-from elevatr.utils import _get_tile_xy, _lonlat_to_tilenum
 
 
 mpl.use("Agg")  # Use a non-interactive backend for testing
@@ -259,8 +259,8 @@ def test_get_elev_raster_valid_inputs(
 ) -> None:
     """Test get_elev_raster with valid inputs."""
     with (
-        patch("elevatr.downloader._get_aws_terrain") as mock_get_aws_terrain,
-        patch("elevatr.raster_operations._merge_rasters") as mock_merge_rasters,
+        patch("elevatr._download._get_aws_terrain") as mock_get_aws_terrain,
+        patch("elevatr._raster_ops._merge_rasters") as mock_merge_rasters,
     ):
         mock_get_aws_terrain.return_value = ["tile1.tif", "tile2.tif"]
         mock_merge_rasters.return_value = (np.zeros((1, 2, 2)), {"crs": "EPSG:3857"})
@@ -290,8 +290,8 @@ def test_get_elev_raster_delete_cache(
     """Test get_elev_raster with cache deletion."""
     with (
         patch("shutil.rmtree") as mock_rmtree,
-        patch("elevatr.downloader._get_aws_terrain") as mock_get_aws_terrain,
-        patch("elevatr.raster_operations._merge_rasters") as mock_merge_rasters,
+        patch("elevatr._download._get_aws_terrain") as mock_get_aws_terrain,
+        patch("elevatr._raster_ops._merge_rasters") as mock_merge_rasters,
     ):
         mock_get_aws_terrain.return_value = []
         mock_merge_rasters.return_value = (np.zeros((1, 2, 2)), {"crs": "EPSG:3857"})
@@ -359,8 +359,8 @@ def test_get_elev_raster_no_cache_folder(mock_bbox: tuple[float, float, float, f
     cache_folder = "./non_existing_cache"
 
     with (
-        patch("elevatr.downloader._get_aws_terrain") as mock_get_aws_terrain,
-        patch("elevatr.raster_operations._merge_rasters") as mock_merge_rasters,
+        patch("elevatr._download._get_aws_terrain") as mock_get_aws_terrain,
+        patch("elevatr._raster_ops._merge_rasters") as mock_merge_rasters,
     ):
         mock_get_aws_terrain.return_value = ["tile1.tif", "tile2.tif"]
         mock_merge_rasters.return_value = (np.zeros((1, 2, 2)), {"crs": "EPSG:3857"})

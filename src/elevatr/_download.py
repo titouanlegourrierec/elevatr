@@ -9,7 +9,7 @@ import rasterio
 import requests
 from tqdm import tqdm
 
-from .utils import _get_tile_xy
+from ._tiles import _get_tile_xy
 
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")

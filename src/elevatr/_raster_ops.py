@@ -12,7 +12,7 @@ import xarray as xr
 from rasterio.merge import merge
 from rasterio.windows import from_bounds
 
-from .utils import _convert_bbox_crs
+from ._tiles import _convert_bbox_crs
 
 
 def _merge_rasters(raster_list: list[str]) -> tuple[np.ndarray, dict]:
