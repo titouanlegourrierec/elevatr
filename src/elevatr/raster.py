@@ -1035,7 +1035,7 @@ class Raster:
         """
         Delete the files elevatr stored in the cache folder.
 
-        .. deprecated:: 0.6.0
+        .. deprecated:: 1.0.0
             Use :func:`elevatr.clear_cache` instead.
 
         Args:
