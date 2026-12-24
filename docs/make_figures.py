@@ -82,6 +82,15 @@ def sources() -> None:
     save("sources")
 
 
+@figure
+def profile() -> None:
+    """Plot the profile from Chamonix to the summit of Mont Blanc."""
+    elevations = elv.get_elev_profile([(6.8694, 45.9237), (6.8652, 45.8326)], resolution=30, verbose=False)
+    ax = elevations.plot()
+    ax.set_title("Chamonix - Mont Blanc")
+    save("profile")
+
+
 def main(names: list[str]) -> None:
     """Generate the figures given on the command line, or all of them."""
     OUTPUT.mkdir(parents=True, exist_ok=True)

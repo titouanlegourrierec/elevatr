@@ -69,6 +69,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Raster.clip(geometry)` masks the pixels outside a polygon and crops the raster to it.
 - Bounding boxes crossing the antimeridian (`min_lon > max_lon`), including their reprojection.
 - `elevatr.get_elev_points(points)` returns the elevation of points, reading only the tiles that contain them.
+- `elevatr.get_elev_profile(line)` returns the elevation profile along a line or a GPX track, as a `Profile` with
+  its length, ascent and descent, which can be plotted or saved to CSV.
 - `get_elev_raster(..., source="copernicus")` reads the Copernicus DEM GLO-30 (or GLO-90 with `"copernicus-90"`),
   a homogeneous global surface model. Only the needed part of each tile is read over HTTP.
 - `get_elev_raster(..., resolution=30)` picks the zoom level from the wanted size of a pixel, in meters, and

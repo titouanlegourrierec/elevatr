@@ -161,3 +161,36 @@ With GeoPandas (your own file), add a column:
 .. note::
 
     DEMs are smoothed: summits are usually a little lower than their official height.
+
+Elevation profiles and GPX tracks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:func:`elevatr.get_elev_profile` samples the elevation along a line, every pixel of the data by default (or every
+:guilabel:`step` meters). It returns a :class:`elevatr.Profile`, with its length, ascent and descent, that can be
+plotted or saved to CSV.
+
+.. code-block:: python
+
+    # From Chamonix to the summit of Mont Blanc, as the crow flies
+    profile = elv.get_elev_profile([(6.8694, 45.9237), (6.8652, 45.8326)], resolution=30)
+    profile  # Profile(points=382, length=10.13 km, ascent=3748 m, descent=11 m, elevation=1032-4778 m)
+    profile.plot()
+
+.. image:: _static/examples/profile.png
+    :width: 700
+    :align: center
+    :alt: Elevation profile from Chamonix to Mont Blanc
+
+A GPX file is read directly: its tracks and routes are joined end to end (your own file):
+
+.. code-block:: python
+
+    profile = elv.get_elev_profile("hike.gpx", source="copernicus", step=10)
+    print(f"{profile.length / 1000:.1f} km, +{profile.ascent:.0f} m / -{profile.descent:.0f} m")
+    profile.to_csv("hike_profile.csv")
+
+    import pandas as pd
+
+    df = pd.DataFrame(profile.to_dict())  # distance, lon, lat, elevation
+
+Lines can also be shapely LineStrings, GeoJSON dictionaries or GeoDataFrames.

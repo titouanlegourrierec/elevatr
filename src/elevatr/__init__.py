@@ -8,6 +8,7 @@ from . import settings
 from ._cache import clear_cache
 from ._core import get_elev_raster
 from ._points import get_elev_points
+from ._profile import Profile, get_elev_profile
 from .exceptions import DownloadCancelledError, DownloadError, ElevatrError
 from .raster import Raster
 
@@ -27,10 +28,12 @@ __all__ = [
     "DownloadCancelledError",
     "DownloadError",
     "ElevatrError",
+    "Profile",
     "Raster",
     "__version__",
     "clear_cache",
     "get_elev_points",
+    "get_elev_profile",
     "get_elev_raster",
     "settings",
 ]

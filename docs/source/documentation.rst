@@ -13,6 +13,14 @@ elevatr.get_elev_points
 
 .. autofunction:: elevatr.get_elev_points
 
+elevatr.get_elev_profile
+------------------------
+
+.. autofunction:: elevatr.get_elev_profile
+
+.. autoclass:: elevatr.Profile
+    :members:
+
 elevatr.Raster
 --------------
 
