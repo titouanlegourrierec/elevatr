@@ -3,6 +3,8 @@
 
 import sys
 import warnings
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +139,40 @@ def _confirm_download(size: float) -> None:
         raise DownloadCancelledError(msg)
 
 
+@contextmanager
+def terrain_tiles(
+    zoom: int,
+    tiles: Iterable[tuple[int, int]],
+    folder: Path,
+    *,
+    use_cache: bool,
+    delete_cache: bool,
+    verbose: bool,
+) -> Iterator[None]:
+    """
+    Download AWS terrain tiles to the cache folder for the duration of a block.
+
+    With ``delete_cache``, the tiles downloaded for the block are deleted at its end, and the folder too if it was
+    created for them. Use ``tile_path(folder, zoom, x, y)`` to find a tile.
+    """
+    downloads = [(tile_url(zoom, x, y), tile_path(folder, zoom, x, y)) for x, y in dict.fromkeys(tiles)]
+    new_files = [path for _, path in downloads if not path.exists()]
+    new_folder = not folder.exists()
+    try:
+        download_tiles(
+            downloads,
+            use_cache=use_cache,
+            verbose=verbose,
+            max_workers=settings.max_workers,
+            timeout=settings.timeout,
+            max_retries=settings.max_retries,
+        )
+        yield
+    finally:
+        if delete_cache:
+            remove_files(new_files, folder, remove_folder=new_folder)
+
+
 def _load_terrain_tiles(
     bbox: BBox,
     zoom: int,
@@ -148,29 +184,17 @@ def _load_terrain_tiles(
     verbose: bool,
 ) -> tuple[np.ndarray, dict[str, Any], str]:
     """Download the AWS terrain tiles covering a bounding box, and merge them."""
-    tiles = [(tile_url(zoom, x, y), tile_path(folder, zoom, x, y)) for x, y in tiles_for_bbox(bbox, zoom)]
-    new_files = [path for _, path in tiles if not path.exists()]
-    new_folder = not folder.exists()
     # A box crossing the antimeridian uses tiles from both edges of the world, the western ones shifted east.
     placements = tile_placements(bbox, zoom)
-    try:
-        download_tiles(
-            tiles,
-            use_cache=use_cache,
-            verbose=verbose,
-            max_workers=settings.max_workers,
-            timeout=settings.timeout,
-            max_retries=settings.max_retries,
-        )
+    with terrain_tiles(
+        zoom, tiles_for_bbox(bbox, zoom), folder, use_cache=use_cache, delete_cache=delete_cache, verbose=verbose
+    ):
         report("Mosaicing tiles.", verbose=verbose)
         return merge_tiles(
             [tile_path(folder, zoom, x, y) for x, y, _ in placements],
             bbox_to_mercator(bbox) if clip_to_bbox else None,
             x_shifts=[shift for _, _, shift in placements],
         )
-    finally:
-        if delete_cache:
-            remove_files(new_files, folder, remove_folder=new_folder)
 
 
 def get_elev_raster(

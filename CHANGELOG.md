@@ -68,6 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   object with a `__geo_interface__`. With `clip="geometry"`, the pixels outside the polygons are masked.
 - `Raster.clip(geometry)` masks the pixels outside a polygon and crops the raster to it.
 - Bounding boxes crossing the antimeridian (`min_lon > max_lon`), including their reprojection.
+- `elevatr.get_elev_points(points)` returns the elevation of points, reading only the tiles that contain them.
 - `get_elev_raster(..., source="copernicus")` reads the Copernicus DEM GLO-30 (or GLO-90 with `"copernicus-90"`),
   a homogeneous global surface model. Only the needed part of each tile is read over HTTP.
 - `get_elev_raster(..., resolution=30)` picks the zoom level from the wanted size of a pixel, in meters, and

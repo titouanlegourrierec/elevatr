@@ -8,6 +8,11 @@ elevatr.get_elev_raster
 
 .. autofunction:: elevatr.get_elev_raster
 
+elevatr.get_elev_points
+-----------------------
+
+.. autofunction:: elevatr.get_elev_points
+
 elevatr.Raster
 --------------
 

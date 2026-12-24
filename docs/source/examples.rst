@@ -124,3 +124,40 @@ its x coordinates go beyond 180° (or beyond the edge of the Web Mercator world)
 
     A box wider than 180° raises a warning: ``min_lon`` and ``max_lon`` were probably swapped. Polygons crossing the
     antimeridian are not supported: their longitudes are taken as they are, from -180° to 180°.
+
+----
+
+Points and profiles
+-------------------
+
+Elevation of points
+~~~~~~~~~~~~~~~~~~~
+
+:func:`elevatr.get_elev_points` returns the elevation of points, interpolated between the 4 nearest pixels. Only the
+tiles containing the points are read, so points far apart are cheap. By default, the finest zoom level (14) is used.
+
+.. code-block:: python
+
+    summits = {
+        "Mont Blanc": (6.8652, 45.8326),
+        "Everest": (86.9250, 27.9881),
+        "Kilimanjaro": (37.3556, -3.0674),
+    }
+    elevations = elv.get_elev_points(list(summits.values()))
+    dict(zip(summits, elevations.round()))  # {'Mont Blanc': 4780.0, 'Everest': 8730.0, 'Kilimanjaro': 5832.0}
+
+    # From the Copernicus DEM, which has no data over the sea (NaN)
+    elv.get_elev_points([(6.8652, 45.8326), (-30.0, 45.0)], source="copernicus")  # array([4800.05..., nan])
+
+With GeoPandas (your own file), add a column:
+
+.. code-block:: python
+
+    import geopandas as gpd
+
+    stations = gpd.read_file("stations.geojson")
+    stations["elevation"] = elv.get_elev_points(stations)
+
+.. note::
+
+    DEMs are smoothed: summits are usually a little lower than their official height.
