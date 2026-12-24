@@ -59,6 +59,18 @@
 
 `elevatr` is a Python library designed for downloading and processing elevation data. It is particularly useful for geospatial analyses and visualizations. The library supports high-resolution raster data and offers easy-to-use tools for displaying and exporting elevation information. 🗺️📊
 
+### ✨ Features
+
+- 📥 **Rasters** of any area: a bounding box, a GeoJSON or shapely geometry, or a GeoDataFrame, clipped to polygons if you want, even across the antimeridian. Choose a zoom level or a resolution in meters.
+- 🌐 **Two sources**: the AWS Terrain Tiles (land and sea floor, up to ~5 m) and the Copernicus DEM GLO-30 / GLO-90.
+- 📍 **Points and profiles**: the elevation of points, and the profile of a line or a GPX track with its length, ascent and descent.
+- ⛰️ **Terrain analysis**: slope, aspect, hillshade and contour lines (GeoJSON).
+- 💾 **Exports**: GeoTIFF and Cloud Optimized GeoTIFF, xarray, and 3D models (OBJ, STL for 3D printing, glTF for the web).
+- 🏔️ **3D**: renders draped with satellite imagery, interactive views in Jupyter, and turning videos.
+- 💻 **Command line**: `elevatr raster`, `point`, `profile` and `contours`.
+
+See the [examples](https://elevatr.readthedocs.io/en/latest/examples.html) for each of them.
+
 <!---------------------------------------------->
 
 ## 📦 Installation
@@ -69,10 +81,13 @@ To install `elevatr`, run the following command:
 pip install elevatr
 ```
 
-To render 3D views, install the optional dependencies too:
+Optional dependencies add more features:
 
 ```bash
-pip install "elevatr[3d]"
+pip install "elevatr[3d]"          # 3D renders draped with satellite imagery
+pip install "elevatr[3d,jupyter]"  # interactive 3D views in Jupyter
+pip install "elevatr[3d,video]"    # videos turning around the 3D model
+pip install "elevatr[xarray]"      # conversion to xarray
 ```
 
 <!---------------------------------------------->
@@ -151,11 +166,44 @@ Save your elevation data to a TIFF file for further use! 🗂️✨
 raster.to_obj("elevation.obj", zscale=2, solid=True)
 ```
 
-Open it in Blender, or 3D print it! 🧱
+Open it in Blender, or 3D print it! 🧱 For printers and the web, `raster.to_stl("model.stl", width_mm=150)` and
+`raster.to_glb("model.glb")` write watertight STL and colored glTF models.
+
+### 📍 Points and Profiles
+
+```python
+elv.get_elev_points([(6.8652, 45.8326), (86.925, 27.9881)])  # array([4780.4, 8729.8])
+
+profile = elv.get_elev_profile("track.gpx")  # or a list of (lon, lat) vertices
+print(profile.length, profile.ascent, profile.descent)
+profile.plot()
+```
+
+### ⛰️ Terrain Analysis
+
+```python
+raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), resolution=30)  # zoom picked from the resolution
+slope, aspect, relief = raster.slope(), raster.aspect(), raster.hillshade()
+raster.show(cmap="terrain", hillshade=True)
+raster.contours(100, file_path="contours.geojson")
+```
+
+### 💻 Command Line
+
+```bash
+elevatr raster --bbox 6.75 45.75 7.0 45.95 --resolution 30 -o mont_blanc.tif --cog
+elevatr point 6.8652 45.8326 86.925 27.9881
+elevatr profile track.gpx -o profile.csv
+```
 
 <!---------------------------------------------->
 
 ## 🌐 Data Sources
+
+By default, `elevatr` reads the [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/), described below.
+With `source="copernicus"` (or `"copernicus-90"`), it reads the
+[Copernicus DEM](https://registry.opendata.aws/copernicus-dem/) GLO-30 (or GLO-90), a homogeneous global surface model
+with no data over the sea. See the [data sources](https://elevatr.readthedocs.io/en/latest/data.html) page to choose.
 
 ### List of Sources
 
