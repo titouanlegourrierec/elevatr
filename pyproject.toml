@@ -43,7 +43,7 @@ classifiers = [
 3d = [
     "contextily>=1.7.0",
     "geopandas>=1.1.3",
-    "pyvista>=0.47.1",
+    "pyvista>=0.47.3",
     "shapely>=2.1.2",
 ]
 
@@ -54,12 +54,12 @@ Documentation = "https://elevatr.readthedocs.io"
 
 [dependency-groups]
 dev = [
-    "prek>=0.3.5",
-    "pytest-cov>=7.0.0",
+    "prek>=0.3.10",
+    "pytest-cov>=7.1.0",
     "pytest-xdist>=3.8.0",
-    "ruff>=0.15.5",
+    "ruff>=0.15.11",
     "twine>=6.2.0",
-    "ty>=0.0.21",
+    "ty>=0.0.32",
 ]
 docs = [
     "furo>=2025.12.19",
