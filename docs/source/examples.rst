@@ -356,3 +356,60 @@ model. It needs ``pip install "elevatr[3d,video]"``.
     :width: 360
     :align: center
     :alt: The Mont Blanc massif turning
+
+----
+
+Command line
+------------
+
+Installing :kbd:`elevatr` adds an ``elevatr`` command (also ``python -m elevatr``), for scripts and quick downloads
+without writing Python. Run ``elevatr --help`` or ``elevatr COMMAND --help`` for all the options.
+
+Rasters, in any format given by the suffix of the output (GeoTIFF, PNG image, OBJ, STL or GLB model):
+
+.. code-block:: bash
+
+    elevatr raster --bbox 6.75 45.75 7.0 45.95 --resolution 30 -o mont_blanc.tif --cog --compress deflate
+    elevatr raster --bbox -3.3 54.4 -2.9 54.6 --zoom 11 -o lake_district.png   # elevation with shaded relief
+    elevatr raster --bbox 6.75 45.75 7.0 45.95 --zoom 12 --product slope -o slope.tif
+    elevatr raster --bbox 6.75 45.75 7.0 45.95 --zoom 10 -o mont_blanc.stl --zscale 1.5 --width-mm 150
+    elevatr raster --area etna.geojson --source copernicus --clip geometry -o etna.tif  # your own GeoJSON file
+
+Points, as a CSV table on the standard output:
+
+.. code-block:: bash
+
+    elevatr point 6.8652 45.8326 86.925 27.9881 -70.0108 -32.6532 > summits.csv
+
+.. code-block:: text
+
+    lon,lat,elevation
+    6.8652,45.8326,4780.36
+    86.925,27.9881,8729.76
+    -70.0108,-32.6532,6927.36
+
+Profiles of a GPX track or of a line, with a summary:
+
+.. code-block:: bash
+
+    elevatr profile track.gpx -o profile.csv
+    elevatr profile --line 6.8697 45.9237 6.8652 45.8326 --zoom 12 -o profile.png
+
+.. code-block:: text
+
+    points: 763
+    length: 10.13 km
+    ascent: 3751 m
+    descent: 12 m
+    min elevation: 1032 m
+    max elevation: 4780 m
+
+Contour lines, and the cache:
+
+.. code-block:: bash
+
+    elevatr contours --bbox 6.75 45.75 7.0 45.95 --zoom 12 --interval 100 -o contours.geojson
+    elevatr clear-cache
+
+The downloaded tiles are deleted after each command unless ``--keep-cache`` is given. ``--yes`` downloads large areas
+without asking, and ``--quiet`` hides the progress messages.
