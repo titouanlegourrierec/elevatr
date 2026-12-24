@@ -8,6 +8,7 @@ import json
 import numbers
 import shutil
 import warnings
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
@@ -15,20 +16,23 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pyproj
 import rasterio
+import rasterio.shutil  # ty: ignore[unresolved-import] - compiled module
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from pyproj import Geod, Transformer
 from rasterio import CRS
 from rasterio.errors import WindowError
 from rasterio.features import geometry_mask
+from rasterio.io import MemoryFile
 from rasterio.plot import plotting_extent
 from rasterio.transform import Affine, array_bounds
 from rasterio.windows import Window, from_bounds
 
 from ._cache import clear_cache, resolve_cache_folder
 from ._contours import contour_levels, contour_lines, to_feature_collection
+from ._export import write_glb, write_stl
 from ._geometry import geometry_bounds, polygons, to_geometry, transform_geometry
 from ._logging import report
-from ._mesh import write_obj
+from ._mesh import build_mesh, write_obj
 from ._raster_ops import default_nodata, reproject_data
 from ._render3d import check_3d_dependencies, download_basemap, render_mesh
 from ._terrain import aspect as terrain_aspect
@@ -43,6 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     import matplotlib.colors as mcolors
+    import xarray as xr
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
@@ -238,7 +243,7 @@ class Raster:
             return np.ma.masked_array(self._data, mask=~self._valid_mask())
         return self._data
 
-    def to_tif(self, path: str | Path, compress: str | None = None) -> None:
+    def to_tif(self, path: str | Path, compress: str | None = None, *, cog: bool = False) -> None:
         """
         Write the raster to a GeoTIFF file.
 
@@ -253,8 +258,14 @@ class Raster:
                 - "zstd": lossless, high compression ratio and fast decompression
                 - "lzma": lossless, very high compression ratio but slower
 
+            cog (bool, optional): Write a Cloud Optimized GeoTIFF: tiled, with overviews, readable over HTTP by
+                reading only the needed parts. By default False. Without ``compress``, LZW is used.
+
         Raises:
             ValueError: If the compression is not valid.
+
+        Examples:
+            >>> raster.to_tif("elevation.tif", compress="deflate", cog=True)
 
         """
         if isinstance(compress, str):
@@ -264,13 +275,18 @@ class Raster:
             raise ValueError(msg)
 
         profile = {key: self.meta[key] for key in _PROFILE_KEYS if self.meta.get(key) is not None}
-        if compress is not None:
+        profile["driver"] = "GTiff"
+        if compress is not None and not cog:
             profile["compress"] = compress
 
-        with rasterio.open(path, "w", **profile) as dst:
-            dst.write(self._data, 1)
-            if self.imagery_sources:
-                dst.update_tags(imagery_sources=self.imagery_sources)
+        with MemoryFile() if cog else nullcontext() as memfile:
+            target = memfile.name if memfile is not None else path
+            with rasterio.open(target, "w", **profile) as dst:
+                dst.write(self._data, 1)
+                if self.imagery_sources:
+                    dst.update_tags(imagery_sources=self.imagery_sources)
+            if memfile is not None:
+                rasterio.shutil.copy(memfile.name, path, driver="COG", compress=compress or "lzw")  # ty: ignore[unresolved-attribute]
 
     # ------------------------------------------------------------------ processing
 
@@ -637,6 +653,140 @@ class Raster:
             elevation = np.maximum(elevation, 0)  # NaN (missing pixels) are kept
         z_factor = zscale / self.ground_resolution
         write_obj(elevation, output_path, z_factor=z_factor, solid=solid, texture_path=texture_path)
+
+    def _mesh(self, *, zscale: float, solid: bool, clip_zero: bool) -> tuple[np.ndarray, np.ndarray]:
+        """Return a triangle mesh of the raster, in meters on the ground, with elevations multiplied by zscale."""
+        elevation = self._elevation(clip_zero=False)
+        if clip_zero:
+            elevation = np.maximum(elevation, 0)  # NaN (missing pixels) are kept
+        size = self.ground_resolution
+        vertices, triangles = build_mesh(elevation, z_factor=zscale / size, solid=solid)
+        return vertices * size, triangles
+
+    def to_stl(
+        self,
+        path: str | Path,
+        *,
+        zscale: float = 1.0,
+        solid: bool = True,
+        width_mm: float | None = None,
+        clip_zero: bool = False,
+    ) -> None:
+        """
+        Write the raster as a 3D model in a binary STL file, for 3D printing.
+
+        The model is closed (walls and a flat base) by default, as slicers expect.
+
+        Args:
+            path (str | Path): The STL file to write.
+            zscale (float, optional): Vertical exaggeration, by default 1 (true proportions).
+            solid (bool, optional): Close the surface with walls and a base, by default True.
+            width_mm (float | None, optional): Scale the model so that its width (west to east) is this many
+                millimeters. By default, one unit is one meter on the ground.
+            clip_zero (bool, optional): Set values below 0 (sea) to 0, by default False.
+
+        Raises:
+            ValueError: If ``width_mm`` is not positive, or if the raster is not georeferenced or smaller than 2 x 2.
+
+        Examples:
+            >>> raster.to_stl("mont_blanc.stl", zscale=1.5, width_mm=150)
+
+        """
+        vertices, triangles = self._mesh(zscale=zscale, solid=solid, clip_zero=clip_zero)
+        if width_mm is not None:
+            if isinstance(width_mm, bool) or not isinstance(width_mm, numbers.Real) or not width_mm > 0:
+                msg = f"width_mm must be a positive number, got {width_mm!r}."
+                raise ValueError(msg)
+            vertices = vertices * (width_mm / np.ptp(vertices[:, 0]))
+        vertices[:, 2] -= vertices[:, 2].min()
+        write_stl(vertices, triangles, path)
+
+    def to_glb(
+        self,
+        path: str | Path,
+        *,
+        zscale: float = 1.0,
+        cmap: str | mcolors.Colormap | None = "terrain",
+        solid: bool = False,
+        clip_zero: bool = False,
+    ) -> None:
+        """
+        Write the raster as a 3D model in a binary glTF file (``.glb``), for the web, Blender or game engines.
+
+        The model is in meters, centered on the origin, with smooth normals and colored with ``cmap``.
+
+        Args:
+            path (str | Path): The GLB file to write.
+            zscale (float, optional): Vertical exaggeration, by default 1 (true proportions).
+            cmap (str | Colormap | None, optional): The colormap of the elevation, by default "terrain". None
+                leaves the model white.
+            solid (bool, optional): Close the surface with walls and a base, by default False.
+            clip_zero (bool, optional): Set values below 0 (sea) to 0, by default False.
+
+        Raises:
+            ValueError: If the raster is not georeferenced or smaller than 2 x 2.
+
+        Examples:
+            >>> raster.to_glb("mont_blanc.glb", zscale=1.5)
+
+        """
+        vertices, triangles = self._mesh(zscale=zscale, solid=solid, clip_zero=clip_zero)
+        vertices[:, :2] -= vertices[:, :2].mean(axis=0)
+        vertices[:, 2] -= vertices[:, 2].min()
+        colors = None
+        if cmap is not None:
+            elevation = self._elevation(clip_zero=clip_zero).ravel()
+            finite = elevation[np.isfinite(elevation)]
+            low, high = (float(finite.min()), float(finite.max())) if finite.size else (0.0, 1.0)
+            scaled = np.clip((np.nan_to_num(elevation, nan=low) - low) / ((high - low) or 1), 0, 1)
+            colors = np.full((len(vertices), 3), 0.6)  # walls and base in gray
+            colors[: len(scaled)] = plt.get_cmap(cmap)(scaled)[:, :3]
+        write_glb(vertices, triangles, path, colors=colors)
+
+    def to_xarray(self) -> xr.DataArray:
+        """
+        Convert the raster to an ``xarray.DataArray``, with x and y coordinates and its CRS.
+
+        Missing pixels are NaN. The CRS is stored in a ``spatial_ref`` coordinate, following the CF conventions
+        used by rioxarray, so that ``data_array.rio.crs`` works when rioxarray is installed.
+
+        Returns:
+            xarray.DataArray: The elevation, with dimensions ``("y", "x")``.
+
+        Raises:
+            ImportError: If xarray is not installed (``pip install "elevatr[xarray]"``).
+
+        Examples:
+            >>> data_array = raster.to_xarray()
+            >>> data_array.sel(x=slice(700_000, 710_000)).plot()
+
+        """
+        try:
+            import xarray as xr
+        except ModuleNotFoundError as e:
+            msg = "to_xarray() requires xarray. Install it with: pip install 'elevatr[xarray]'"
+            raise ImportError(msg) from e
+
+        if self.transform is None:
+            msg = "The raster has no transform: its coordinates are not defined."
+            raise ValueError(msg)
+        t = self.transform
+        x = t.c + t.a * (np.arange(self.width) + 0.5)
+        y = t.f + t.e * (np.arange(self.height) + 0.5)
+        attrs: dict[str, Any] = {"units": "m", "long_name": "elevation"}
+        if self.imagery_sources:
+            attrs["imagery_sources"] = self.imagery_sources
+        coords: dict[str, Any] = {"y": y, "x": x}
+        if self.crs is not None:
+            wkt = CRS.from_user_input(self.crs).to_wkt()
+            geo_transform = " ".join(str(value) for value in (t.c, t.a, t.b, t.f, t.d, t.e))
+            coords["spatial_ref"] = xr.Variable(
+                (), 0, attrs={"crs_wkt": wkt, "spatial_ref": wkt, "GeoTransform": geo_transform}
+            )
+            attrs["grid_mapping"] = "spatial_ref"
+        return xr.DataArray(
+            self._elevation(clip_zero=False), dims=("y", "x"), coords=coords, attrs=attrs, name="elevation"
+        )
 
     def show_3d(  # pragma: no cover - needs network access and an OpenGL context
         self,

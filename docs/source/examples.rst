@@ -263,3 +263,62 @@ Open the file in QGIS, or load it with GeoPandas:
     :width: 600
     :align: center
     :alt: Contour lines of the Mont Blanc massif over its shaded relief
+
+----
+
+Exports
+-------
+
+3D printing (STL)
+~~~~~~~~~~~~~~~~~
+
+:meth:`Raster.to_stl <elevatr.Raster.to_stl>` writes a closed (watertight) model with walls and a flat base, ready for a
+slicer. Give its printed width in millimeters, and exaggerate the relief if the area is flat.
+
+.. code-block:: python
+
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=10)
+    raster.to_stl("mont_blanc.stl", width_mm=150, zscale=1.5)  # about 15 MB
+
+.. image:: _static/examples/stl.png
+    :width: 500
+    :align: center
+    :alt: The STL model of the Mont Blanc massif
+
+For printing, a few hundred pixels across are enough: each pixel gives two triangles, so a finer zoom level makes much
+larger files (about 60 MB at zoom 11 here), not finer prints.
+
+Web, Blender and game engines (glTF)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:meth:`Raster.to_glb <elevatr.Raster.to_glb>` writes a binary glTF file, colored with a colormap and with smooth
+normals. Drop it in `a glTF viewer <https://gltf-viewer.donmccurdy.com/>`_, Blender, three.js or Unity.
+
+.. code-block:: python
+
+    raster.to_glb("mont_blanc.glb", zscale=1.5, cmap="terrain")
+
+Cloud Optimized GeoTIFF
+~~~~~~~~~~~~~~~~~~~~~~~
+
+With :guilabel:`cog=True`, :meth:`Raster.to_tif <elevatr.Raster.to_tif>` writes a Cloud Optimized GeoTIFF: tiled,
+compressed and with overviews, so that GIS software and web maps read only the parts they need, even over HTTP.
+
+.. code-block:: python
+
+    raster.to_tif("mont_blanc.tif", compress="deflate", cog=True)
+
+xarray
+~~~~~~
+
+:meth:`Raster.to_xarray <elevatr.Raster.to_xarray>` returns an ``xarray.DataArray`` with x and y coordinates, NaN for
+missing pixels and the CRS in a ``spatial_ref`` coordinate, which `rioxarray <https://corteva.github.io/rioxarray>`_
+understands. It needs the ``xarray`` extra: ``pip install "elevatr[xarray]"``.
+
+.. code-block:: python
+
+    import rioxarray  # optional: adds the .rio accessor
+
+    data = raster.to_xarray()
+    print(data.rio.crs)
+    data.where(data > 3000).plot(cmap="magma")  # the areas above 3000 m

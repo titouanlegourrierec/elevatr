@@ -130,6 +130,26 @@ def contours() -> None:
     save("contours")
 
 
+@figure
+def stl() -> None:
+    """Render the STL model of the Mont Blanc massif with PyVista, as a slicer would show it."""
+    import pyvista as pv
+
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=10, verbose=False)
+    path = OUTPUT / "mont_blanc.stl"
+    raster.to_stl(path, width_mm=150, zscale=1.5)
+    mesh = pv.read(path)
+    path.unlink()
+    plotter = pv.Plotter(off_screen=True, window_size=(1000, 620))
+    plotter.add_mesh(mesh, color="#d9d4cc", specular=0.2)
+    plotter.set_background("white")
+    plotter.camera_position = "iso"
+    plotter.camera.elevation = -10
+    plotter.camera.zoom(1.35)
+    plotter.screenshot(OUTPUT / "stl.png")
+    plotter.close()
+
+
 def main(names: list[str]) -> None:
     """Generate the figures given on the command line, or all of them."""
     OUTPUT.mkdir(parents=True, exist_ok=True)

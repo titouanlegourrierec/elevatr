@@ -75,6 +75,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Raster.slope()`, `Raster.aspect()` and `Raster.hillshade()`, computed with distances on the ground whatever the
   CRS, and `Raster.show(hillshade=True)` to draw the shaded relief over the colors.
 - `Raster.contours(interval)` traces contour lines as a GeoJSON FeatureCollection, and can write them to a file.
+- `Raster.to_stl()` writes a watertight binary STL for 3D printing, optionally scaled to a width in millimeters.
+- `Raster.to_glb()` writes a binary glTF model with vertex colors from a colormap, for the web, Blender or game engines.
+- `Raster.to_tif(cog=True)` writes a Cloud Optimized GeoTIFF.
+- `Raster.to_xarray()` converts the raster to an `xarray.DataArray` with its CRS, with the new `xarray` extra.
 - `get_elev_raster(..., source="copernicus")` reads the Copernicus DEM GLO-30 (or GLO-90 with `"copernicus-90"`),
   a homogeneous global surface model. Only the needed part of each tile is read over HTTP.
 - `get_elev_raster(..., resolution=30)` picks the zoom level from the wanted size of a pixel, in meters, and

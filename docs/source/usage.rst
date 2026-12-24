@@ -16,6 +16,12 @@ To render 3D views, install the optional dependencies too:
 
     pip install "elevatr[3d]"
 
+To convert rasters to xarray:
+
+.. code-block:: bash
+
+    pip install "elevatr[xarray]"
+
 ----
 
 1. Downloading Raster Elevation Data ⬇️

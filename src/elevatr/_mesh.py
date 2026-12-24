@@ -124,3 +124,59 @@ def write_obj(
             f"newmtl {MATERIAL_NAME}\nKa 1.000 1.000 1.000\nKd 1.000 1.000 1.000\nmap_Kd {texture}\n",
             encoding="utf-8",
         )
+
+
+def build_mesh(elevation: np.ndarray, *, z_factor: float, solid: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Build a triangle mesh from an elevation grid.
+
+    Vertices are at ``(column, row, elevation * z_factor)`` with the rows flipped so that north is up, as in
+    :func:`write_obj`. Triangles are counter-clockwise seen from outside, so their normals point outwards; a solid mesh
+    is closed (watertight).
+
+    Args:
+        elevation (np.ndarray): The elevation grid, with shape ``(height, width)``. NaN values become 0.
+        z_factor (float): Factor that converts elevations to pixel units.
+        solid (bool, optional): Close the surface with walls on its border and a flat bottom.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: The vertices, as floats with shape ``(n, 3)``, and the triangles, as indices
+            of vertices (from 0) with shape ``(m, 3)``.
+
+    Raises:
+        ValueError: If the grid is smaller than 2 x 2 pixels.
+
+    """
+    height, width = elevation.shape
+    if height < MIN_GRID_SIZE or width < MIN_GRID_SIZE:
+        msg = f"The raster must be at least {MIN_GRID_SIZE}x{MIN_GRID_SIZE} pixels to be exported as a mesh."
+        raise ValueError(msg)
+
+    z = np.nan_to_num(elevation.astype(np.float64) * z_factor, nan=0.0)
+    rows, cols = np.mgrid[0:height, 0:width]
+    vertices = np.column_stack([cols.ravel(), (height - 1 - rows).ravel(), z.ravel()]).astype(np.float64)
+
+    index = np.arange(height * width).reshape(height, width)
+    a, b, c, d = index[:-1, :-1].ravel(), index[1:, :-1].ravel(), index[1:, 1:].ravel(), index[:-1, 1:].ravel()
+    triangles = [np.column_stack([a, b, c]), np.column_stack([a, c, d])]
+
+    if solid:
+        border = _perimeter(height, width)
+        z_min, z_max = float(z.min()), float(z.max())
+        base_z = z_min - max(BASE_THICKNESS * (z_max - z_min), 1.0)
+        base = vertices[border].copy()
+        base[:, 2] = base_z
+        center = [[(width - 1) / 2, (height - 1) / 2, base_z]]
+        first_base = len(vertices)
+        vertices = np.vstack([vertices, base, center])
+
+        top = border
+        bottom = np.arange(len(border)) + first_base
+        next_top, next_bottom = np.roll(top, -1), np.roll(bottom, -1)
+        # Walls: two triangles per border edge, facing outwards.
+        triangles += [np.column_stack([top, next_top, next_bottom]), np.column_stack([top, next_bottom, bottom])]
+        # Bottom: a fan around its center, facing down (the border is clockwise seen from above).
+        center_index = np.full(len(border), len(vertices) - 1)
+        triangles.append(np.column_stack([center_index, bottom, next_bottom]))
+
+    return vertices, np.vstack(triangles).astype(np.int64)

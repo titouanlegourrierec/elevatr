@@ -102,7 +102,7 @@ jobs:
       - name: Install elevatr with the lowest versions allowed by pyproject.toml
         run: |
           uv venv
-          uv pip install --resolution lowest-direct -e ".[3d]" "pytest>=8" "pytest-xdist>=3"
+          uv pip install --resolution lowest-direct -e ".[3d,xarray]" "pytest>=8" "pytest-xdist>=3"
 
       - name: Test code
         run: .venv/bin/python -m pytest -n auto -m "not network"
