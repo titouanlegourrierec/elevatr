@@ -37,6 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The default `crs` of `get_elev_raster` is now `None`: the CRS of the source (EPSG:3857 for the AWS Terrain Tiles,
+  as before).
 - Tiles are downloaded in parallel (`settings.max_workers`, 8 by default) with a shared HTTP session and automatic
   retries (`settings.max_retries`, `settings.timeout`): large areas download several times faster.
 - Tiles are merged one at a time and cropped during the merge: less memory and fewer open files. The crop is
@@ -66,6 +68,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   object with a `__geo_interface__`. With `clip="geometry"`, the pixels outside the polygons are masked.
 - `Raster.clip(geometry)` masks the pixels outside a polygon and crops the raster to it.
 - Bounding boxes crossing the antimeridian (`min_lon > max_lon`), including their reprojection.
+- `get_elev_raster(..., source="copernicus")` reads the Copernicus DEM GLO-30 (or GLO-90 with `"copernicus-90"`),
+  a homogeneous global surface model. Only the needed part of each tile is read over HTTP.
 - `get_elev_raster(..., resolution=30)` picks the zoom level from the wanted size of a pixel, in meters, and
   `Raster.ground_resolution` gives the size of a pixel on the ground, in meters, whatever the CRS.
 - `elevatr.clear_cache()`, which only deletes the files created by elevatr.

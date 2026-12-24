@@ -23,9 +23,9 @@ CHUNK_SIZE = 1 << 16  # 64 KiB
 IMAGERY_SOURCES_TAG = "imagery_sources"
 
 try:
-    _USER_AGENT = f"elevatr/{version('elevatr')}"
+    USER_AGENT = f"elevatr/{version('elevatr')}"
 except PackageNotFoundError:  # pragma: no cover
-    _USER_AGENT = "elevatr"
+    USER_AGENT = "elevatr"
 
 
 def tile_url(zoom: int, x: int, y: int) -> str:
@@ -60,13 +60,13 @@ def make_session(*, pool_size: int, max_retries: int) -> requests.Session:
         total=max_retries,
         backoff_factor=0.5,
         status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=frozenset({"GET"}),
+        allowed_methods=frozenset({"GET", "HEAD"}),
     )
     adapter = HTTPAdapter(max_retries=retry, pool_connections=pool_size, pool_maxsize=pool_size)
     session = requests.Session()
     session.mount("https://", adapter)
     session.mount("http://", adapter)
-    session.headers["User-Agent"] = _USER_AGENT
+    session.headers["User-Agent"] = USER_AGENT
     return session
 
 

@@ -12,10 +12,12 @@ import numpy as np
 import pyproj
 import rasterio
 from rasterio import CRS
+from rasterio.errors import WindowError
 from rasterio.io import MemoryFile
 from rasterio.merge import merge
 from rasterio.transform import Affine, array_bounds, from_origin
 from rasterio.warp import Resampling, calculate_default_transform, reproject, transform_bounds
+from rasterio.windows import Window, from_bounds
 
 from ._download import IMAGERY_SOURCES_TAG
 from ._tiles import WORLD_WIDTH
@@ -43,7 +45,7 @@ def default_nodata(dtype: np.dtype) -> float | int:
     return NODATA if info.min <= NODATA <= info.max else int(info.min)
 
 
-def _snap_bounds(bounds: BBox, origin: tuple[float, float], resolution: tuple[float, float]) -> BBox:
+def snap_bounds(bounds: BBox, origin: tuple[float, float], resolution: tuple[float, float]) -> BBox:
     """
     Expand bounds outwards to the pixel grid of the tiles, so that pixels are copied without resampling.
 
@@ -66,27 +68,60 @@ def _snap_bounds(bounds: BBox, origin: tuple[float, float], resolution: tuple[fl
     return min_x, min_y, max_x, max_y
 
 
-def _merge_shifted(
-    paths: Sequence[Path | str],
-    x_shifts: Sequence[float],
+def _read_shifted(
+    dataset: Any,  # noqa: ANN401
+    shift: float,
     bounds: BBox | None,
-    nodata: float,
+    stack: ExitStack,
+) -> Any | None:  # noqa: ANN401
+    """Copy in memory the part of a dataset inside ``bounds`` once moved by ``shift``, or None if there is none."""
+    window = Window.from_slices((0, dataset.height), (0, dataset.width))
+    if bounds is not None:
+        wanted = from_bounds(bounds[0] - shift, bounds[1], bounds[2] - shift, bounds[3], dataset.transform)
+        try:
+            window = wanted.round_offsets(op="floor").round_lengths(op="ceil").intersection(window)
+        except WindowError:
+            return None
+    data = dataset.read(window=window)
+    t = dataset.window_transform(window)
+    profile = {
+        "driver": "GTiff",
+        "dtype": data.dtype.name,
+        "count": data.shape[0],
+        "height": data.shape[1],
+        "width": data.shape[2],
+        "crs": dataset.crs,
+        "transform": Affine(t.a, t.b, t.c + shift, t.d, t.e, t.f),
+        "nodata": dataset.nodata,
+    }
+    memfile = stack.enter_context(MemoryFile())
+    with memfile.open(**profile) as copy:
+        copy.write(data)
+    return stack.enter_context(memfile.open())
+
+
+def _merge(
+    paths: Sequence[Path | str],
+    x_shifts: Sequence[float] | None,
+    **kwargs: Any,  # noqa: ANN401
 ) -> tuple[np.ndarray, Affine]:
-    """Merge tiles, some of them moved horizontally: rasterio needs them all open, the moved ones in memory."""
+    """
+    Merge tiles, some of them possibly moved horizontally.
+
+    Without shift, rasterio opens the files one after the other. With shifts, it needs them all open: the moved ones
+    are read (only inside the bounds) and copied in memory.
+    """
+    if x_shifts is None or not any(x_shifts):
+        return merge([str(path) for path in paths], **kwargs)
     with ExitStack() as stack:
         sources = []
         for path, shift in zip(paths, x_shifts, strict=True):
             dataset = stack.enter_context(rasterio.open(path))
             if shift:
-                profile = dataset.profile
-                t = dataset.transform
-                profile["transform"] = Affine(t.a, t.b, t.c + shift, t.d, t.e, t.f)
-                memfile = stack.enter_context(MemoryFile())
-                with memfile.open(**profile) as copy:
-                    copy.write(dataset.read())
-                dataset = stack.enter_context(memfile.open())
-            sources.append(dataset)
-        return merge(sources, bounds=bounds, nodata=nodata)
+                dataset = _read_shifted(dataset, shift, kwargs.get("bounds"), stack)
+            if dataset is not None:
+                sources.append(dataset)
+        return merge(sources, **kwargs)
 
 
 def merge_tiles(
@@ -100,11 +135,12 @@ def merge_tiles(
     Tiles are opened one after the other, so the number of open files stays small whatever the number of tiles.
 
     Args:
-        paths (Sequence[Path | str]): Paths or URLs of the tiles, all in the same CRS and at the same resolution.
+        paths (Sequence[Path | str]): Paths or URLs of the tiles, all in the same CRS. If their resolutions differ,
+            the finest one is used.
         bounds (BBox | None, optional): If given, only this area is kept, expanded to whole pixels.
             ``(min_x, min_y, max_x, max_y)`` in the CRS of the tiles.
         x_shifts (Sequence[float] | None, optional): A horizontal shift for each tile, in the units of its CRS,
-            used to place tiles beyond the antimeridian. Shifted tiles are loaded in memory.
+            used to place tiles beyond the antimeridian.
 
     Returns:
         tuple[np.ndarray, dict[str, Any], str]: The merged data with shape ``(1, height, width)``, its rasterio
@@ -118,23 +154,22 @@ def merge_tiles(
         msg = "No tiles to merge."
         raise ValueError(msg)
 
-    with rasterio.open(paths[0]) as first:
-        crs, dtype, transform = first.crs, first.dtypes[0], first.transform
-
     imagery_sources: set[str] = set()
+    transforms = []
     for path in paths:
         with rasterio.open(path) as dataset:
+            crs, dtype = dataset.crs, dataset.dtypes[0]
+            transforms.append(dataset.transform)
             sources = dataset.tags().get(IMAGERY_SOURCES_TAG, "")
             imagery_sources.update(source.strip() for source in sources.split(",") if source.strip())
 
+    finest = min(transforms, key=lambda t: abs(t.a))
+    res = (abs(finest.a), abs(finest.e))
     if bounds is not None:
-        bounds = _snap_bounds(bounds, (transform.c, transform.f), (abs(transform.a), abs(transform.e)))
+        bounds = snap_bounds(bounds, (finest.c, finest.f), res)
 
     nodata = default_nodata(np.dtype(dtype))
-    if x_shifts is None or not any(x_shifts):
-        mosaic, out_transform = merge([str(path) for path in paths], bounds=bounds, nodata=nodata)
-    else:
-        mosaic, out_transform = _merge_shifted(paths, x_shifts, bounds, nodata)
+    mosaic, out_transform = _merge(paths, x_shifts, bounds=bounds, res=res, nodata=nodata)
 
     profile = {
         "driver": "GTiff",

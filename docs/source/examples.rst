@@ -27,6 +27,26 @@ whose pixels are at most that size everywhere in the area.
 The zoom levels go from 0 (about 78 km per pixel at the equator) to 14 (about 5 m). The real precision depends on the
 sources of the data (see :guilabel:`raster.imagery_sources`): often about 30 m outside the United States.
 
+Choosing the data source
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The default source, the AWS Terrain Tiles, mixes many datasets and includes the sea floor. The Copernicus DEM is a
+homogeneous surface model at 30 m (``"copernicus"``) or 90 m (``"copernicus-90"``), with no data over the sea. See
+`Data Sources <data.html>`_ to compare them.
+
+.. code-block:: python
+
+    raster = elv.get_elev_raster((6.8, 45.8, 6.9, 45.9), source="copernicus")
+    raster.crs  # CRS.from_epsg(4326): the native CRS of the source
+    raster.imagery_sources  # 'Copernicus DEM GLO-30'
+
+    raster = elv.get_elev_raster((6.8, 45.8, 6.9, 45.9), source="copernicus-90", crs="EPSG:2154")
+
+.. image:: _static/examples/sources.png
+    :width: 700
+    :align: center
+    :alt: The same area from the AWS Terrain Tiles and from the Copernicus DEM
+
 Bounding boxes and geometries
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

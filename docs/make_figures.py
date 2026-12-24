@@ -66,6 +66,22 @@ def antimeridian() -> None:
     save("antimeridian")
 
 
+@figure
+def sources() -> None:
+    """Compare the AWS Terrain Tiles and the Copernicus DEM on the Aiguille Verte."""
+    bbox = (6.92, 45.92, 6.98, 45.95)
+    rasters = {
+        "AWS Terrain Tiles (zoom 13)": elv.get_elev_raster(bbox, zoom=13, verbose=False),
+        "Copernicus DEM GLO-30": elv.get_elev_raster(bbox, source="copernicus", crs="EPSG:3857", verbose=False),
+        "Copernicus DEM GLO-90": elv.get_elev_raster(bbox, source="copernicus-90", crs="EPSG:3857", verbose=False),
+    }
+    _, axes = plt.subplots(1, 3, figsize=(15, 4.5))
+    for ax, (title, raster) in zip(axes, rasters.items(), strict=True):
+        raster.show(cmap="terrain", ax=ax, show_extras=False)
+        ax.set_title(title)
+    save("sources")
+
+
 def main(names: list[str]) -> None:
     """Generate the figures given on the command line, or all of them."""
     OUTPUT.mkdir(parents=True, exist_ok=True)

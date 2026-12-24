@@ -8,7 +8,7 @@ from pathlib import Path
 import matplotlib as mpl
 import numpy as np
 import pytest
-from _helpers import write_tile
+from _helpers import write_copernicus_tile, write_tile
 from rasterio.transform import from_origin
 from requests.adapters import HTTPAdapter
 
@@ -53,6 +53,24 @@ def fake_download(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr("elevatr._download.download_tile", _download_tile)
     return urls
+
+
+@pytest.fixture
+def fake_copernicus(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., Path]:
+    """
+    Serve synthetic Copernicus DEM tiles from a local folder. Returns a function that writes a tile.
+
+    Tiles that are not written do not exist, like tiles over the sea.
+    """
+    folder = tmp_path / "copernicus"
+    folder.mkdir()
+    monkeypatch.setattr("elevatr._copernicus.tile_url", lambda _source, lon, lat: str(folder / f"cop_{lon}_{lat}.tif"))
+    monkeypatch.setattr("elevatr._copernicus.tile_exists", lambda _session, url, **_: Path(url).exists())
+
+    def _write(lon: int, lat: int, **kwargs: int) -> Path:
+        return write_copernicus_tile(folder, lon, lat, **kwargs)
+
+    return _write
 
 
 @pytest.fixture
