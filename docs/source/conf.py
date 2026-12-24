@@ -1,3 +1,4 @@
+# Copyright (c) 2025 Titouan Le Gourrierec
 """Configuration file for the Sphinx documentation builder."""
 
 from datetime import datetime, timezone

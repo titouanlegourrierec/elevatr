@@ -225,8 +225,7 @@ class TestAntimeridian:
     def test_raster_is_continuous_across_the_antimeridian(self, tmp_path: Path, fake_download: list[str]) -> None:
         """The tiles from both edges of the world are placed side by side."""
         raster = elv.get_elev_raster((179.0, 1.0, -179.0, 2.0), 3, cache_folder=tmp_path, verbose=False)
-        assert sorted(fake_download)[0].endswith("/3/0/3.tif")
-        assert sorted(fake_download)[1].endswith("/3/7/3.tif")
+        assert [url.rsplit("/", 3)[-3:] for url in sorted(fake_download)] == [["3", "0", "3.tif"], ["3", "7", "3.tif"]]
         assert raster.bounds is not None
         west, _, east, _ = raster.bounds
         half_world = 20037508.342789244

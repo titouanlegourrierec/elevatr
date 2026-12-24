@@ -60,7 +60,7 @@ def to_geometry(obj: object) -> GeoJSON:
 
     """
     if hasattr(obj, "to_crs") and getattr(obj, "crs", None) is not None:
-        obj = obj.to_crs(4326)  # ty: ignore[call-non-callable]
+        obj = obj.to_crs(4326)  # ty: ignore[not-callable]
     if obj is None:  # a feature without geometry
         return {"type": "GeometryCollection", "geometries": []}
     interface = getattr(obj, "__geo_interface__", obj)

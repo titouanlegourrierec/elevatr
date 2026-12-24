@@ -71,13 +71,13 @@ Changelog = "https://github.com/titouanlegourrierec/elevatr/blob/main/CHANGELOG.
 
 [dependency-groups]
 dev = [
-    "prek>=0.3.10",
-    "pytest>=8.0",
+    "prek>=0.6.2",
+    "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
-    "pytest-xdist>=3.8.0",
-    "ruff>=0.15.11",
-    "twine>=6.2.0",
-    "ty>=0.0.32",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.17.8",
+    "twine>=7.0.0",
+    "ty>=1.5.0",
 ]
 docs = [
     "furo>=2025.12.19",
@@ -126,6 +126,9 @@ pylint.max-branches = 20
 pylint.max-statements = 60
 
 [tool.ruff.lint.per-file-ignores]
+"*.ipynb" = [
+    "CPY001",   # Notebook cells do not carry a copyright notice.
+]
 "tests/*" = [
     "S101",     # Allow use of assert statements in test files.
     "PLC2701",  # Allow import of a private module in test files.

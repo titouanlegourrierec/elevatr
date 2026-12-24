@@ -3,7 +3,7 @@
 
 import sys
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -148,7 +148,7 @@ def terrain_tiles(
     use_cache: bool,
     delete_cache: bool,
     verbose: bool,
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """
     Download AWS terrain tiles to the cache folder for the duration of a block.
 

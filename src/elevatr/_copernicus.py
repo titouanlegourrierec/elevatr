@@ -7,7 +7,7 @@ HTTP, so nothing is downloaded to the cache. Tiles that would only cover the sea
 """
 
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any
@@ -172,7 +172,7 @@ def _gdal_options() -> dict[str, Any]:
 
 
 @contextmanager
-def remote_reading() -> Iterator[None]:
+def remote_reading() -> Generator[None, None, None]:
     """Configure GDAL for remote reading in the current thread, and turn its errors into DownloadError."""
     try:
         with rasterio.Env(**_gdal_options()):

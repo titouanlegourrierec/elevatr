@@ -56,7 +56,7 @@ def download_basemap(bounds: BBox, file_path: str | Path, zoom: str | int = "aut
         ctx.add_basemap(
             ax,
             crs="EPSG:3857",
-            source=ctx.providers.Esri.WorldImagery,  # ty: ignore[unresolved-attribute]
+            source=ctx.providers.Esri.WorldImagery,  # ty: ignore[missing-attribute]
             attribution=False,
             zoom=zoom,
         )

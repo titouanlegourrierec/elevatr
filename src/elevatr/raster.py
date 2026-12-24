@@ -16,7 +16,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pyproj
 import rasterio
-import rasterio.shutil  # ty: ignore[unresolved-import] - compiled module
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from pyproj import Geod, Transformer
 from rasterio import CRS
@@ -24,6 +23,7 @@ from rasterio.errors import WindowError
 from rasterio.features import geometry_mask
 from rasterio.io import MemoryFile
 from rasterio.plot import plotting_extent
+from rasterio.shutil import copy as copy_raster  # ty: ignore[import-not-found] - compiled module
 from rasterio.transform import Affine, array_bounds
 from rasterio.windows import Window, from_bounds
 
@@ -293,7 +293,7 @@ class Raster:
                 if self.imagery_sources:
                     dst.update_tags(imagery_sources=self.imagery_sources)
             if memfile is not None:
-                rasterio.shutil.copy(memfile.name, path, driver="COG", compress=compress or "lzw")  # ty: ignore[unresolved-attribute]
+                copy_raster(memfile.name, path, driver="COG", compress=compress or "lzw")
 
     # ------------------------------------------------------------------ processing
 

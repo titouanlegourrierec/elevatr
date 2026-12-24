@@ -85,9 +85,10 @@ def contour_lines(data: np.ndarray, transform: Affine, levels: Sequence[float]) 
     if transform.e < 0:
         y, data = y[::-1], data[::-1]
     generator = contour_generator(x=x, y=y, z=np.ma.masked_invalid(data), line_type=LineType.Separate)
-    result = {}
+    result: dict[float, list[np.ndarray]] = {}
     for level in levels:
-        lines = [line for line in generator.lines(level) if len(line) >= 2]  # noqa: PLR2004
+        # With LineType.Separate, lines() returns one (n, 2) array per line.
+        lines = [np.asarray(line) for line in generator.lines(level) if len(line) >= 2]  # noqa: PLR2004
         if lines:
             result[float(level)] = lines
     return result

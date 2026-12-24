@@ -125,7 +125,7 @@ them for later calls, and call `elv.clear_cache()` to delete them.
 ### 🖼️ Display the elevation data:
 
 ```python
-raster.show(cmap='terrain', clip_zero=True)
+raster.show(cmap="terrain", clip_zero=True)
 ```
 
 #### 🌍 Example output:
