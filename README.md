@@ -21,6 +21,10 @@
   <img src="https://img.shields.io/pypi/v/elevatr.svg"
     alt="PyPI Version">
   </a>
+  <a href="https://pepy.tech/projects/elevatr?timeRange=threeMonths&category=version&includeCIDownloads=true&granularity=weekly&viewType=line&versions=Total%2C0.*">
+  <img src="https://static.pepy.tech/badge/elevatr"
+    alt="Downloads">
+  </a>
   <a href="https://github.com/titouanlegourrierec/elevatr/blob/main/LICENSE">
   <img src="https://img.shields.io/badge/License-MIT-green.svg"
     alt="MIT License">
