@@ -2,6 +2,7 @@
 """Tests of the STL, glTF, Cloud Optimized GeoTIFF and xarray exports."""
 
 import json
+import math
 import struct
 from collections.abc import Callable
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rasterio
+import rasterio.transform
 
 from elevatr import Raster
 from elevatr._export import triangle_normals, vertex_normals, write_glb, write_stl
@@ -112,7 +114,8 @@ def test_raster_to_stl(make_raster: MakeRaster, tmp_path: Path) -> None:
     _, corners = _read_stl(path)
     points = corners.reshape(-1, 3)
     assert points[:, 2].min() == pytest.approx(0)
-    assert np.ptp(points[:, 0]) == pytest.approx(19 * raster.ground_resolution, rel=1e-5)
+    pixel_width, _ = raster._pixel_ground_size()
+    assert np.ptp(points[:, 0]) == pytest.approx(19 * pixel_width, rel=1e-5)
 
     raster.to_stl(path, width_mm=150, zscale=2, solid=False)
     _, corners = _read_stl(path)
@@ -216,3 +219,24 @@ def test_to_xarray_without_xarray(make_raster: MakeRaster, monkeypatch: pytest.M
     monkeypatch.setitem(__import__("sys").modules, "xarray", None)
     with pytest.raises(ImportError, match=r"elevatr\[xarray\]"):
         make_raster().to_xarray()
+
+
+def test_models_keep_ground_proportions_in_degrees(tmp_path: Path) -> None:
+    """In EPSG:4326, pixels are narrower than tall on the ground: STL and OBJ models are not stretched."""
+    width, height = 30, 24
+    transform = rasterio.transform.from_origin(6.75, 45.95, 0.25 / width, 0.2 / height)
+    raster = Raster(np.full((height, width), 1000, np.float32), {"crs": "EPSG:4326", "transform": transform})
+    dx, dy = raster._pixel_ground_size()
+    assert dx / dy == pytest.approx(math.cos(math.radians(45.85)), rel=0.01)
+    expected = (width - 1) * dx / ((height - 1) * dy)
+
+    raster.to_stl(tmp_path / "model.stl", solid=False)
+    _, corners = _read_stl(tmp_path / "model.stl")
+    points = corners.reshape(-1, 3)
+    assert np.ptp(points[:, 0]) / np.ptp(points[:, 1]) == pytest.approx(expected, rel=1e-4)
+
+    raster.to_obj(tmp_path / "model.obj")
+    lines = (tmp_path / "model.obj").read_text().splitlines()
+    vertices = np.array([[float(value) for value in line.split()[1:]] for line in lines if line.startswith("v ")])
+    assert np.ptp(vertices[:, 0]) / np.ptp(vertices[:, 1]) == pytest.approx(expected, rel=1e-6)
+    assert vertices[:, 2].max() == pytest.approx(1000 / dx, rel=1e-5)  # elevations in units of pixel width

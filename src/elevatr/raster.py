@@ -415,11 +415,16 @@ class Raster:
         are stretched away from the equator.
 
         """
+        dx, dy = self._pixel_ground_size()
+        return (dx + dy) / 2
+
+    def _pixel_ground_size(self) -> tuple[float, float]:
+        """Return the width and height of a pixel on the ground, in meters, at the center of the raster."""
         if self.transform is None:
             msg = "The raster has no transform: its resolution is not defined."
             raise ValueError(msg)
         if self.crs is None:  # assume the units are meters
-            return (abs(self.transform.a) + abs(self.transform.e)) / 2
+            return abs(self.transform.a), abs(self.transform.e)
 
         to_lonlat = Transformer.from_crs(self.crs, "EPSG:4326", always_xy=True)
         a, b, c, d, e, f = tuple(self.transform)[:6]
@@ -429,7 +434,7 @@ class Raster:
         (lon0, lat0), (lon1, lat1), (lon2, lat2) = (to_lonlat.transform(x, y) for x, y in points)
         dx = _GEOD.inv(lon0, lat0, lon1, lat1)[2]
         dy = _GEOD.inv(lon0, lat0, lon2, lat2)[2]
-        return float((dx + dy) / 2)
+        return float(dx), float(dy)
 
     # ------------------------------------------------------------------ terrain analysis
 
@@ -638,8 +643,8 @@ class Raster:
         """
         Write the raster as a 3D mesh in a Wavefront OBJ file.
 
-        The x and y coordinates are in pixels, and the elevations are converted to the same unit with the size of
-        a pixel on the ground, so that ``zscale=1`` gives true proportions.
+        The x coordinates are in pixels, and the y coordinates and elevations are converted to the same unit with
+        the size of a pixel on the ground, so that ``zscale=1`` gives true proportions, even in degrees.
 
         Args:
             output_path (str | Path): The OBJ file to write.
@@ -658,17 +663,22 @@ class Raster:
         elevation = self._elevation(clip_zero=False)
         if clip_zero:
             elevation = np.maximum(elevation, 0)  # NaN (missing pixels) are kept
-        z_factor = zscale / self.ground_resolution
-        write_obj(elevation, output_path, z_factor=z_factor, solid=solid, texture_path=texture_path)
+        dx, dy = self._pixel_ground_size()
+        write_obj(
+            elevation, output_path, z_factor=zscale / dx, y_factor=dy / dx, solid=solid, texture_path=texture_path
+        )
 
     def _mesh(self, *, zscale: float, solid: bool, clip_zero: bool) -> tuple[np.ndarray, np.ndarray]:
         """Return a triangle mesh of the raster, in meters on the ground, with elevations multiplied by zscale."""
         elevation = self._elevation(clip_zero=False)
         if clip_zero:
             elevation = np.maximum(elevation, 0)  # NaN (missing pixels) are kept
-        size = self.ground_resolution
-        vertices, triangles = build_mesh(elevation, z_factor=zscale / size, solid=solid)
-        return vertices * size, triangles
+        # Pixels are not square on the ground in a geographic CRS: scale x and y separately.
+        dx, dy = self._pixel_ground_size()
+        vertices, triangles = build_mesh(elevation, z_factor=zscale, solid=solid)
+        vertices[:, 0] *= dx
+        vertices[:, 1] *= dy
+        return vertices, triangles
 
     def to_stl(
         self,

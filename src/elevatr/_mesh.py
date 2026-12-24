@@ -48,19 +48,22 @@ def write_obj(
     output_path: str | Path,
     *,
     z_factor: float,
+    y_factor: float = 1.0,
     solid: bool = False,
     texture_path: str | Path | None = None,
 ) -> None:
     """
     Write an elevation grid as a Wavefront OBJ mesh.
 
-    Each cell of the grid becomes a vertex at ``(column, row, elevation * z_factor)``, so x and y are in pixels.
+    Each cell of the grid becomes a vertex at ``(column, row * y_factor, elevation * z_factor)``, so x is in pixels.
     The rows are flipped so that north is up.
 
     Args:
         elevation (np.ndarray): The elevation grid, with shape ``(height, width)``. NaN values are written as 0.
         output_path (str | Path): The OBJ file to write.
         z_factor (float): Factor that converts elevations to pixel units.
+        y_factor (float, optional): Height of a pixel in units of its width, for pixels that are not square on the
+            ground. By default 1.
         solid (bool, optional): If True, close the surface with walls on its border and a flat bottom.
         texture_path (str | Path | None, optional): An image draped over the surface. A ``.mtl`` material file is
             written next to the OBJ file.
@@ -77,7 +80,7 @@ def write_obj(
     output_path = Path(output_path)
     z = np.nan_to_num(elevation.astype(np.float64) * z_factor, nan=0.0)
     rows, cols = np.mgrid[0:height, 0:width]
-    vertices = np.column_stack([cols.ravel(), (height - 1 - rows).ravel(), z.ravel()])
+    vertices = np.column_stack([cols.ravel(), (height - 1 - rows).ravel() * y_factor, z.ravel()])
 
     # OBJ indices start at 1. Each cell (r, c) gives a quad, counter-clockwise seen from above.
     index = np.arange(1, height * width + 1).reshape(height, width)
@@ -90,7 +93,7 @@ def write_obj(
         if texture_path is not None:
             f.write(f"mtllib {output_path.with_suffix('.mtl').name}\n")
 
-        np.savetxt(f, vertices, fmt="v %d %d %.6g")
+        np.savetxt(f, vertices, fmt="v %.10g %.10g %.6g")
 
         if solid:
             border = _perimeter(height, width)
@@ -98,7 +101,7 @@ def write_obj(
             base_z = z_min - max(BASE_THICKNESS * (z_max - z_min), 1.0)
             base = vertices[border].copy()
             base[:, 2] = base_z
-            np.savetxt(f, base, fmt="v %d %d %.6g")
+            np.savetxt(f, base, fmt="v %.10g %.10g %.6g")
 
         if texture_path is not None:
             uv = np.column_stack([cols.ravel() / (width - 1), (height - 1 - rows).ravel() / (height - 1)])

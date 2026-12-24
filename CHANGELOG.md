@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `Raster.to_obj()` stretched rasters in degrees (EPSG:4326), whose pixels are narrower than tall on the ground:
+  the y axis is now scaled by the real height of a pixel, as in the new STL and glTF exports.
 - `get_elev_raster(delete_cache=True)` and `Raster.quit()` deleted the whole cache folder, including files that
   elevatr did not create (for example a user's own `./cache` folder, or the current directory with
   `cache_folder="."`). Only the tiles downloaded by the call are now deleted, and the folder is only removed if the

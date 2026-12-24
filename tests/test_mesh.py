@@ -112,7 +112,7 @@ def test_too_small_grid_is_rejected(tmp_path: Path) -> None:
 
 
 def test_raster_to_obj_scales_elevations_to_pixels(make_raster: MakeRaster, tmp_path: Path) -> None:
-    """Z is the elevation divided by the ground size of a pixel, times zscale."""
+    """Z is the elevation divided by the ground width of a pixel, times zscale."""
     raster = make_raster(5, 5, nodata=-9999)
     raster.data[:] = 500
     raster.data[0, 0] = -9999  # nodata
@@ -124,7 +124,8 @@ def test_raster_to_obj_scales_elevations_to_pixels(make_raster: MakeRaster, tmp_
     z = [float(vertex[2]) for vertex in _read_obj(path)["v"]]
     assert z[0] == 0  # nodata
     assert z[1] == 0  # clipped to sea level
-    assert z[2] == pytest.approx(500 * 2.0 / raster.ground_resolution, rel=1e-5)
+    pixel_width, _ = raster._pixel_ground_size()
+    assert z[2] == pytest.approx(500 * 2.0 / pixel_width, rel=1e-5)
 
 
 def test_raster_to_obj_keeps_negative_values_by_default(make_raster: MakeRaster, tmp_path: Path) -> None:
