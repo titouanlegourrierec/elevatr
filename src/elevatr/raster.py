@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import numbers
 import shutil
 import warnings
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -27,6 +28,10 @@ from ._logging import report
 from ._mesh import write_obj
 from ._raster_ops import default_nodata, reproject_data
 from ._render3d import check_3d_dependencies, download_basemap, render_mesh
+from ._terrain import aspect as terrain_aspect
+from ._terrain import gradient
+from ._terrain import hillshade as terrain_hillshade
+from ._terrain import slope as terrain_slope
 from ._tiles import MAX_MERCATOR_LATITUDE, WORLD_WIDTH
 from ._validation import validate_crs, validate_resampling
 
@@ -400,6 +405,87 @@ class Raster:
         dy = _GEOD.inv(lon0, lat0, lon2, lat2)[2]
         return float((dx + dy) / 2)
 
+    # ------------------------------------------------------------------ terrain analysis
+
+    def _derived(self, values: np.ndarray) -> Raster:
+        """Return a float32 raster on the same grid, with NaN for missing values."""
+        return Raster(values.astype(np.float32), {**self.meta, "nodata": np.nan}, self.imagery_sources)
+
+    def _gradient(self, z_factor: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+        """Return the gradients of the elevation towards the east and the north, in meters per meter."""
+        if self.transform is None:
+            msg = "The raster has no transform: its slopes are not defined."
+            raise ValueError(msg)
+        elevation = self._elevation(clip_zero=False)
+        east, north = gradient(elevation, self.transform, self.crs)
+        missing = np.isnan(elevation)
+        east[missing] = north[missing] = np.nan
+        return east * z_factor, north * z_factor
+
+    def slope(self, units: str = "degrees") -> Raster:
+        """
+        Compute the slope of the terrain.
+
+        Distances are measured on the ground, so the slope is correct whatever the CRS (Web Mercator, degrees...).
+
+        Args:
+            units (str, optional): ``"degrees"`` (0 to 90) or ``"percent"`` (100 for 45°), by default "degrees".
+
+        Returns:
+            Raster: The slope, as float32 with NaN for missing values.
+
+        Raises:
+            ValueError: If ``units`` is invalid, or if the raster is not georeferenced or smaller than 2 x 2.
+
+        Examples:
+            >>> raster.slope().show(cmap="magma")
+
+        """
+        return self._derived(terrain_slope(*self._gradient(), units=units))
+
+    def aspect(self) -> Raster:
+        """
+        Compute the direction the slopes face, in degrees clockwise from the north.
+
+        0 is a slope facing north, 90 east, 180 south and 270 west. Flat pixels are NaN.
+
+        Returns:
+            Raster: The aspect, as float32 with NaN for missing values.
+
+        Examples:
+            >>> raster.aspect().show(cmap="twilight")
+
+        """
+        return self._derived(terrain_aspect(*self._gradient()))
+
+    def hillshade(self, azimuth: float = 315.0, altitude: float = 45.0, *, z_factor: float = 1.0) -> Raster:
+        """
+        Compute the shaded relief: the illumination of the terrain by a distant light.
+
+        Args:
+            azimuth (float, optional): The direction of the light, in degrees clockwise from the north, by default
+                315 (north-west, the cartographic convention).
+            altitude (float, optional): The height of the light above the horizon, between 0 and 90 degrees, by
+                default 45.
+            z_factor (float, optional): Vertical exaggeration, by default 1. Use more to bring out a flat terrain.
+
+        Returns:
+            Raster: The illumination, from 0 (shadow) to 255 (facing the light), as float32 with NaN for missing
+                values.
+
+        Examples:
+            >>> raster.hillshade().show(cmap="gray")
+
+        """
+        for name, value in (("azimuth", azimuth), ("altitude", altitude), ("z_factor", z_factor)):
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                msg = f"{name} must be a number, got {value!r}."
+                raise TypeError(msg)
+        if not 0 <= altitude <= 90:  # noqa: PLR2004
+            msg = f"altitude must be between 0 and 90 degrees, got {altitude}."
+            raise ValueError(msg)
+        return self._derived(terrain_hillshade(*self._gradient(z_factor), azimuth=azimuth, altitude=altitude))
+
     # ------------------------------------------------------------------ 2D display
 
     def show(
@@ -412,6 +498,7 @@ class Raster:
         show_extras: bool = True,
         file_path: str | Path | None = None,
         ax: Axes | None = None,
+        hillshade: bool = False,
         **kwargs: Any,  # noqa: ANN401
     ) -> Axes:
         """
@@ -429,6 +516,7 @@ class Raster:
             file_path (str | Path | None, optional): Save the image to this file, by default None.
             ax (Axes | None, optional): Draw on these axes instead of a new figure. ``plt.show()`` is then left to
                 the caller.
+            hillshade (bool, optional): Draw the shaded relief over the colors, by default False.
             **kwargs: Other arguments passed to ``matplotlib.pyplot.imshow``.
 
         Returns:
@@ -446,6 +534,10 @@ class Raster:
 
         extent = plotting_extent(data, self.transform) if self.transform is not None else None
         image = ax.imshow(data, extent=extent, cmap=colormap, **kwargs)
+        if hillshade:
+            shade = self.hillshade().data
+            shade[np.isnan(data)] = np.nan
+            ax.imshow(shade, extent=extent, cmap="gray", alpha=0.4, interpolation=kwargs.get("interpolation"))
 
         if show_extras:
             divider = make_axes_locatable(ax)

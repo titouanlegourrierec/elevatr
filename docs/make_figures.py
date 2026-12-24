@@ -91,6 +91,26 @@ def profile() -> None:
     save("profile")
 
 
+@figure
+def terrain() -> None:
+    """Show the slope, aspect, hillshade and shaded elevation of the Mont Blanc massif."""
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=12, verbose=False)
+    _, axes = plt.subplots(2, 2, figsize=(11, 9))
+    panels = [
+        (raster.slope(), "magma", "Slope (°)", {}),
+        (raster.aspect(), "twilight", "Aspect (°)", {}),
+        (raster.hillshade(), "gray", "Hillshade", {}),
+        (raster, "terrain", "Elevation with hillshade (m)", {"hillshade": True}),
+    ]
+    for ax, (image, cmap, title, options) in zip(axes.flat, panels, strict=True):
+        image.show(cmap=cmap, ax=ax, **options)
+        ax.set_title(title)
+        ax.set_xticks([])
+        ax.set_yticks([])
+    plt.tight_layout()
+    save("terrain")
+
+
 def main(names: list[str]) -> None:
     """Generate the figures given on the command line, or all of them."""
     OUTPUT.mkdir(parents=True, exist_ok=True)

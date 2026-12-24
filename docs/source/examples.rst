@@ -194,3 +194,43 @@ A GPX file is read directly: its tracks and routes are joined end to end (your o
     df = pd.DataFrame(profile.to_dict())  # distance, lon, lat, elevation
 
 Lines can also be shapely LineStrings, GeoJSON dictionaries or GeoDataFrames.
+
+----
+
+Terrain analysis
+----------------
+
+Slope, aspect and shaded relief
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:meth:`Raster.slope <elevatr.Raster.slope>`, :meth:`Raster.aspect <elevatr.Raster.aspect>` and
+:meth:`Raster.hillshade <elevatr.Raster.hillshade>` return new rasters. Distances are measured on the ground, so the
+results are right whatever the CRS: Web Mercator meters, which are stretched away from the equator, or degrees.
+
+.. code-block:: python
+
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=12)  # the Mont Blanc massif
+
+    slope = raster.slope()  # degrees, or units="percent"
+    aspect = raster.aspect()  # degrees clockwise from the north, NaN on flat ground
+    relief = raster.hillshade(azimuth=315, altitude=45)  # 0 (shadow) to 255 (lit)
+
+    slope.show(cmap="magma")
+    aspect.show(cmap="twilight")
+    relief.show(cmap="gray")
+
+    # Colors and shaded relief together
+    raster.show(cmap="terrain", hillshade=True)
+
+.. image:: _static/examples/terrain.png
+    :width: 800
+    :align: center
+    :alt: Slope, aspect, hillshade and shaded elevation of the Mont Blanc massif
+
+The results are rasters like any other: export them with :meth:`Raster.to_tif <elevatr.Raster.to_tif>`, or find the
+steep areas with NumPy:
+
+.. code-block:: python
+
+    steep = (slope.to_numpy() > 30).mean()
+    print(f"{steep:.0%} of the area is steeper than 30°")
