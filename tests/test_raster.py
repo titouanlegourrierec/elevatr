@@ -222,6 +222,76 @@ def test_reproject_errors(make_raster: MakeRaster) -> None:
         Raster(np.zeros((2, 2)), {}).reproject("EPSG:4326")
 
 
+# ---------------------------------------------------------------- clip
+
+
+def _geographic_raster(dtype: str = "float32", nodata: float | None = None) -> Raster:
+    """Return a 10 x 10 raster of 0.1° pixels between 0°E-1°E and 0°N-1°N, valued 1."""
+    meta = {"crs": "EPSG:4326", "transform": from_origin(0, 1, 0.1, 0.1), "nodata": nodata}
+    return Raster(np.ones((10, 10), dtype=dtype), meta)
+
+
+SQUARE = {"type": "Polygon", "coordinates": [[(0.2, 0.2), (0.6, 0.2), (0.6, 0.6), (0.2, 0.6), (0.2, 0.2)]]}
+
+
+def test_clip_crops_and_masks() -> None:
+    """The raster is cropped to the polygon, whose outside pixels become nodata."""
+    triangle = {"type": "Polygon", "coordinates": [[(0.2, 0.2), (0.6, 0.2), (0.2, 0.6), (0.2, 0.2)]]}
+    raster = _geographic_raster()
+    assert raster.clip(triangle) is raster
+    assert raster.bounds == pytest.approx((0.2, 0.2, 0.6, 0.6))
+    assert raster.nodata is not None
+    assert np.isnan(raster.nodata)  # float raster without nodata: NaN is used
+    masked = raster.to_numpy(masked=True)
+    assert not np.ma.getmaskarray(masked)[-1, 0]  # bottom-left corner, inside
+    assert np.ma.getmaskarray(masked)[0, -1]  # top-right corner, outside
+
+
+def test_clip_without_crop_keeps_the_shape() -> None:
+    """With crop=False, only the mask is applied."""
+    raster = _geographic_raster("int16").clip(SQUARE, crop=False)
+    assert raster.data.shape == (10, 10)
+    assert raster.nodata == -9999  # integer raster without nodata: -9999 is used
+    assert raster.to_numpy(masked=True).count() == 16
+
+
+def test_clip_all_touched_keeps_more_pixels() -> None:
+    """all_touched keeps the pixels crossed by the edges."""
+    small = {"type": "Polygon", "coordinates": [[(0.25, 0.25), (0.35, 0.25), (0.35, 0.35), (0.25, 0.25)]]}
+    default = _geographic_raster().clip(small, crop=False).to_numpy(masked=True).count()
+    touched = _geographic_raster().clip(small, crop=False, all_touched=True).to_numpy(masked=True).count()
+    assert touched > default
+
+
+def test_clip_in_web_mercator(make_raster: MakeRaster) -> None:
+    """The geometry, in WGS84, is projected to the CRS of the raster."""
+    raster = make_raster(20, 30)
+    assert raster.bounds is not None
+    lon_lat = transform_bounds("EPSG:3857", "EPSG:4326", *raster.bounds)
+    west, south, east, north = lon_lat
+    half = {
+        "type": "Polygon",
+        "coordinates": [[(west, south), ((west + east) / 2, south), ((west + east) / 2, north), (west, north)]],
+    }
+    raster.clip(half)
+    assert raster.width == pytest.approx(15, abs=1)
+
+
+def test_clip_errors(make_raster: MakeRaster) -> None:
+    """No polygon, no overlap or no georeferencing raise a ValueError."""
+    with pytest.raises(ValueError, match="no Polygon"):
+        _geographic_raster().clip({"type": "Point", "coordinates": (0.5, 0.5)})
+    far = {"type": "Polygon", "coordinates": [[(50, 50), (51, 50), (51, 51), (50, 50)]]}
+    with pytest.raises(ValueError, match="does not intersect"):
+        _geographic_raster().clip(far)
+    with pytest.raises(ValueError, match="does not cover"):
+        _geographic_raster().clip(far, crop=False)
+    with pytest.raises(ValueError, match="no CRS"):
+        Raster(np.zeros((2, 2)), {}).clip(SQUARE)
+    with pytest.raises(TypeError):
+        make_raster().clip("not a geometry")
+
+
 # ---------------------------------------------------------------- ground resolution
 
 

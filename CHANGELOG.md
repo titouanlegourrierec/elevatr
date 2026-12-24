@@ -32,7 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `to_tif()` failed to write rasters that had been reprojected (invalid `bounds` creation option) and modified
   `raster.meta`.
 - The CRS passed to `get_elev_raster` is checked before downloading anything.
-- Bounding boxes with `min > max` are rejected with a clear message instead of producing a wrong raster.
+- Bounding boxes with `min_lat > max_lat` are rejected with a clear message instead of producing a wrong raster.
 - The wheel shipped top-level `tests` and `docs` packages.
 
 ### Changed
@@ -62,6 +62,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `get_elev_raster` accepts geometries: GeoJSON dictionaries, shapely geometries, GeoPandas GeoDataFrames or any
+  object with a `__geo_interface__`. With `clip="geometry"`, the pixels outside the polygons are masked.
+- `Raster.clip(geometry)` masks the pixels outside a polygon and crops the raster to it.
+- Bounding boxes crossing the antimeridian (`min_lon > max_lon`), including their reprojection.
 - `elevatr.clear_cache()`, which only deletes the files created by elevatr.
 - `get_elev_raster(..., resampling=...)` and `Raster.reproject(..., resampling=...)`.
 - `Raster.copy()`, `Raster.to_numpy(masked=True)` and a readable `repr()`.

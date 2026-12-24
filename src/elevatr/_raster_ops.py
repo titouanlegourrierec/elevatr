@@ -2,18 +2,23 @@
 """Raster operations: merging tiles and reprojecting."""
 
 import math
+import warnings
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyproj
 import rasterio
 from rasterio import CRS
+from rasterio.io import MemoryFile
 from rasterio.merge import merge
-from rasterio.transform import array_bounds, from_origin
+from rasterio.transform import Affine, array_bounds, from_origin
 from rasterio.warp import Resampling, calculate_default_transform, reproject, transform_bounds
 
 from ._download import IMAGERY_SOURCES_TAG
+from ._tiles import WORLD_WIDTH
 from ._validation import BBox
 
 
@@ -61,16 +66,45 @@ def _snap_bounds(bounds: BBox, origin: tuple[float, float], resolution: tuple[fl
     return min_x, min_y, max_x, max_y
 
 
-def merge_tiles(paths: Sequence[Path], bounds: BBox | None = None) -> tuple[np.ndarray, dict[str, Any], str]:
+def _merge_shifted(
+    paths: Sequence[Path | str],
+    x_shifts: Sequence[float],
+    bounds: BBox | None,
+    nodata: float,
+) -> tuple[np.ndarray, Affine]:
+    """Merge tiles, some of them moved horizontally: rasterio needs them all open, the moved ones in memory."""
+    with ExitStack() as stack:
+        sources = []
+        for path, shift in zip(paths, x_shifts, strict=True):
+            dataset = stack.enter_context(rasterio.open(path))
+            if shift:
+                profile = dataset.profile
+                t = dataset.transform
+                profile["transform"] = Affine(t.a, t.b, t.c + shift, t.d, t.e, t.f)
+                memfile = stack.enter_context(MemoryFile())
+                with memfile.open(**profile) as copy:
+                    copy.write(dataset.read())
+                dataset = stack.enter_context(memfile.open())
+            sources.append(dataset)
+        return merge(sources, bounds=bounds, nodata=nodata)
+
+
+def merge_tiles(
+    paths: Sequence[Path | str],
+    bounds: BBox | None = None,
+    x_shifts: Sequence[float] | None = None,
+) -> tuple[np.ndarray, dict[str, Any], str]:
     """
     Merge tiles into a single raster.
 
     Tiles are opened one after the other, so the number of open files stays small whatever the number of tiles.
 
     Args:
-        paths (Sequence[Path]): Paths of the tiles, all in the same CRS and at the same resolution.
+        paths (Sequence[Path | str]): Paths or URLs of the tiles, all in the same CRS and at the same resolution.
         bounds (BBox | None, optional): If given, only this area is kept, expanded to whole pixels.
             ``(min_x, min_y, max_x, max_y)`` in the CRS of the tiles.
+        x_shifts (Sequence[float] | None, optional): A horizontal shift for each tile, in the units of its CRS,
+            used to place tiles beyond the antimeridian. Shifted tiles are loaded in memory.
 
     Returns:
         tuple[np.ndarray, dict[str, Any], str]: The merged data with shape ``(1, height, width)``, its rasterio
@@ -97,7 +131,10 @@ def merge_tiles(paths: Sequence[Path], bounds: BBox | None = None) -> tuple[np.n
         bounds = _snap_bounds(bounds, (transform.c, transform.f), (abs(transform.a), abs(transform.e)))
 
     nodata = default_nodata(np.dtype(dtype))
-    mosaic, out_transform = merge([str(path) for path in paths], bounds=bounds, nodata=nodata)
+    if x_shifts is None or not any(x_shifts):
+        mosaic, out_transform = merge([str(path) for path in paths], bounds=bounds, nodata=nodata)
+    else:
+        mosaic, out_transform = _merge_shifted(paths, x_shifts, bounds, nodata)
 
     profile = {
         "driver": "GTiff",
@@ -110,6 +147,18 @@ def merge_tiles(paths: Sequence[Path], bounds: BBox | None = None) -> tuple[np.n
         "nodata": nodata,
     }
     return mosaic, profile, ", ".join(sorted(imagery_sources))
+
+
+def _crosses_world_edge(crs: object, bounds: BBox) -> bool:
+    """Return True if a Web Mercator or geographic raster extends beyond the antimeridian."""
+    crs = CRS.from_user_input(crs)
+    if crs.is_geographic:
+        half_world = 180.0
+    elif crs == CRS.from_epsg(3857):
+        half_world = WORLD_WIDTH / 2
+    else:
+        return False
+    return bounds[0] < -half_world or bounds[2] > half_world
 
 
 def reproject_data(
@@ -138,12 +187,21 @@ def reproject_data(
     if nodata is None:
         nodata = default_nodata(data.dtype)
 
+    src_bounds = array_bounds(height, width, src_transform)
+    # Longitudes of a geographic CRS wrap at ±180°: a raster crossing the antimeridian is computed in the same
+    # CRS with its prime meridian at 180°, then moved back, so that its longitudes go beyond 180°.
+    work_crs, lon_offset = dst_crs, 0.0
+    if dst_crs.is_geographic and _crosses_world_edge(src_crs, src_bounds):
+        with warnings.catch_warnings():  # a geographic CRS loses nothing in a PROJ string
+            warnings.simplefilter("ignore", UserWarning)
+            proj4 = pyproj.CRS(dst_crs).to_proj4()
+        work_crs, lon_offset = CRS.from_user_input(f"{proj4} +pm=180"), 180.0
+
     # GDAL suggests the resolution, but rounds the size of the grid, which can crop up to a pixel on an edge:
     # the grid is rebuilt so that it covers the whole footprint of the source.
-    src_bounds = array_bounds(height, width, src_transform)
-    suggested, _, _ = calculate_default_transform(src_crs, dst_crs, width, height, *src_bounds)
+    suggested, _, _ = calculate_default_transform(src_crs, work_crs, width, height, *src_bounds)
     res_x, res_y = abs(suggested.a), abs(suggested.e)
-    left, bottom, right, top = transform_bounds(src_crs, dst_crs, *src_bounds, densify_pts=21)
+    left, bottom, right, top = transform_bounds(src_crs, work_crs, *src_bounds, densify_pts=21)
     dst_width = max(1, math.ceil((right - left) / res_x - 1e-6))
     dst_height = max(1, math.ceil((top - bottom) / res_y - 1e-6))
     dst_transform = from_origin(left, top, res_x, res_y)
@@ -155,10 +213,12 @@ def reproject_data(
         src_crs=src_crs,
         src_nodata=nodata,
         dst_transform=dst_transform,
-        dst_crs=dst_crs,
+        dst_crs=work_crs,
         dst_nodata=nodata,
         resampling=resampling,
     )
+    if lon_offset:
+        dst_transform = from_origin(left + lon_offset, top, res_x, res_y)
 
     new_profile = {
         **profile,

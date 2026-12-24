@@ -3,6 +3,7 @@
 
 import math
 
+import numpy as np
 from pyproj import Transformer
 
 from ._validation import BBox
@@ -12,6 +13,8 @@ from ._validation import BBox
 MAX_MERCATOR_LATITUDE = 85.05112877980659
 # Average size of a terrain tile, in MB.
 TILE_SIZE_MB = 0.15
+# Width of the world in Web Mercator, in meters.
+WORLD_WIDTH = 2 * 20037508.342789244
 
 _WGS84_TO_MERCATOR = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
 
@@ -52,9 +55,44 @@ def lonlat_to_tile(lon: float, lat: float, zoom: int) -> tuple[int, int]:
     return x_tile, y_tile
 
 
+def crosses_antimeridian(bbox: BBox) -> bool:
+    """Return True if a bounding box crosses the antimeridian, that is if ``min_lon > max_lon``."""
+    return bbox[0] > bbox[2]
+
+
+def tile_placements(bbox: BBox, zoom: int) -> list[tuple[int, int, float]]:
+    """
+    List the tiles that cover a bounding box, with the horizontal shift to apply to each one.
+
+    A box crossing the antimeridian is covered by the tiles east of ``min_lon`` and the tiles west of ``max_lon``;
+    the latter are shifted by the width of the world, so that the raster is continuous. At low zoom levels, the same
+    tile can appear twice, with and without shift.
+
+    Args:
+        bbox (BBox): ``(min_lon, min_lat, max_lon, max_lat)`` in WGS84, already validated.
+        zoom (int): Zoom level.
+
+    Returns:
+        list[tuple[int, int, float]]: ``(x, y, x_shift)`` of each tile, with ``x_shift`` in Web Mercator meters.
+
+    Examples:
+        >>> tile_placements((179.5, 1, -179.5, 2), 3)
+        [(7, 3, 0.0), (0, 3, 40075016.68557849)]
+
+    """
+    min_lon, min_lat, max_lon, max_lat = bbox
+    x_min, y_min = lonlat_to_tile(min_lon, max_lat, zoom)  # top-left corner
+    x_max, y_max = lonlat_to_tile(max_lon, min_lat, zoom)  # bottom-right corner
+    if crosses_antimeridian(bbox):
+        columns = [(x, 0.0) for x in range(x_min, 2**zoom)] + [(x, WORLD_WIDTH) for x in range(x_max + 1)]
+    else:
+        columns = [(x, 0.0) for x in range(x_min, x_max + 1)]
+    return [(x, y, shift) for y in range(y_min, y_max + 1) for x, shift in columns]
+
+
 def tiles_for_bbox(bbox: BBox, zoom: int) -> list[tuple[int, int]]:
     """
-    List the tiles that cover a bounding box.
+    List the distinct tiles that cover a bounding box.
 
     Args:
         bbox (BBox): ``(min_lon, min_lat, max_lon, max_lat)`` in WGS84, already validated.
@@ -68,17 +106,15 @@ def tiles_for_bbox(bbox: BBox, zoom: int) -> list[tuple[int, int]]:
         [(7, 5), (8, 5)]
 
     """
-    min_lon, min_lat, max_lon, max_lat = bbox
-    x_min, y_min = lonlat_to_tile(min_lon, max_lat, zoom)  # top-left corner
-    x_max, y_max = lonlat_to_tile(max_lon, min_lat, zoom)  # bottom-right corner
-    return [(x, y) for y in range(y_min, y_max + 1) for x in range(x_min, x_max + 1)]
+    return list(dict.fromkeys((x, y) for x, y, _ in tile_placements(bbox, zoom)))
 
 
 def bbox_to_mercator(bbox: BBox) -> BBox:
     """
     Convert a WGS84 bounding box to Web Mercator (EPSG:3857).
 
-    Latitudes are clamped to the Web Mercator limits.
+    Latitudes are clamped to the Web Mercator limits. For a box crossing the antimeridian, ``max_x`` is beyond the
+    edge of the world (``max_x > 20037508``), so that ``min_x < max_x``.
 
     Args:
         bbox (BBox): ``(min_lon, min_lat, max_lon, max_lat)`` in WGS84.
@@ -94,7 +130,26 @@ def bbox_to_mercator(bbox: BBox) -> BBox:
     min_lon, min_lat, max_lon, max_lat = bbox
     min_x, min_y = _WGS84_TO_MERCATOR.transform(min_lon, _clamp_latitude(min_lat))
     max_x, max_y = _WGS84_TO_MERCATOR.transform(max_lon, _clamp_latitude(max_lat))
+    if crosses_antimeridian(bbox):
+        max_x += WORLD_WIDTH
     return float(min_x), float(min_y), float(max_x), float(max_y)
+
+
+def to_mercator(lon: np.ndarray, lat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Convert WGS84 coordinates to Web Mercator, with latitudes clamped to the Web Mercator limits.
+
+    Args:
+        lon (np.ndarray): Longitudes, in degrees.
+        lat (np.ndarray): Latitudes, in degrees.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: The x and y coordinates, in meters.
+
+    """
+    lat = np.clip(lat, -MAX_MERCATOR_LATITUDE, MAX_MERCATOR_LATITUDE)
+    x, y = _WGS84_TO_MERCATOR.transform(np.asarray(lon, dtype=np.float64), lat)
+    return np.asarray(x), np.asarray(y)
 
 
 def estimate_size_gb(bbox: BBox, zoom: int) -> float:

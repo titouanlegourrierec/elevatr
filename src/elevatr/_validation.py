@@ -30,7 +30,8 @@ def validate_bbox(locations: Sequence[float]) -> BBox:
 
     Raises:
         TypeError: If ``locations`` is not a sequence of 4 numbers.
-        ValueError: If a coordinate is out of range, or if a minimum is not smaller than its maximum.
+        ValueError: If a coordinate is out of range, if the box is empty, or if min_lat is not smaller than
+            max_lat. ``min_lon > max_lon`` is allowed: the box crosses the antimeridian.
 
     """
     if isinstance(locations, (str, bytes)) or not isinstance(locations, Sequence):
@@ -53,11 +54,8 @@ def validate_bbox(locations: Sequence[float]) -> BBox:
     if not (MIN_LATITUDE <= min_lat <= MAX_LATITUDE and MIN_LATITUDE <= max_lat <= MAX_LATITUDE):
         msg = f"Latitudes must be between {MIN_LATITUDE} and {MAX_LATITUDE}."
         raise ValueError(msg)
-    if min_lon >= max_lon:
-        msg = (
-            f"min_lon ({min_lon}) must be smaller than max_lon ({max_lon}). "
-            "Bounding boxes crossing the antimeridian are not supported: split them in two."
-        )
+    if min_lon == max_lon:
+        msg = f"min_lon and max_lon must be different, got {min_lon}."
         raise ValueError(msg)
     if min_lat >= max_lat:
         msg = f"min_lat ({min_lat}) must be smaller than max_lat ({max_lat})."

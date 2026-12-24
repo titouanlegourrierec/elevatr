@@ -15,14 +15,19 @@ import rasterio
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from pyproj import Geod, Transformer
 from rasterio import CRS
+from rasterio.errors import WindowError
+from rasterio.features import geometry_mask
 from rasterio.plot import plotting_extent
-from rasterio.transform import array_bounds
+from rasterio.transform import Affine, array_bounds
+from rasterio.windows import Window, from_bounds
 
 from ._cache import clear_cache, resolve_cache_folder
+from ._geometry import geometry_bounds, polygons, to_geometry, transform_geometry
 from ._logging import report
 from ._mesh import write_obj
-from ._raster_ops import reproject_data
+from ._raster_ops import default_nodata, reproject_data
 from ._render3d import check_3d_dependencies, download_basemap, render_mesh
+from ._tiles import MAX_MERCATOR_LATITUDE, WORLD_WIDTH
 from ._validation import validate_crs, validate_resampling
 
 
@@ -39,6 +44,16 @@ VALID_COMPRESSIONS = (None, "lzw", "packbits", "deflate", "zstd", "lzma")
 _PROFILE_KEYS = ("driver", "dtype", "count", "height", "width", "crs", "transform", "nodata")
 _WEB_MERCATOR = CRS.from_epsg(3857)
 _GEOD = Geod(ellps="WGS84")
+
+
+def _world_width(crs: object) -> float | None:
+    """Return the width of the world in the units of a CRS, if it is Web Mercator or geographic."""
+    crs = CRS.from_user_input(crs)
+    if crs == _WEB_MERCATOR:
+        return WORLD_WIDTH
+    if crs.is_geographic:
+        return 360.0
+    return None
 
 
 def _short_hash(*parts: object) -> str:
@@ -276,6 +291,87 @@ class Raster:
             return self
 
         data, self.meta = reproject_data(self._data, self.meta, dst_crs, method)
+        self.data = data
+        return self
+
+    def clip(self, geometry: object, *, crop: bool = True, all_touched: bool = False) -> Raster:
+        """
+        Mask the pixels outside a polygon, in place.
+
+        Args:
+            geometry (object): The area to keep, in WGS84 (EPSG:4326): a GeoJSON dictionary or an object with a
+                ``__geo_interface__``, such as a shapely polygon or a GeoPandas GeoDataFrame (converted to WGS84).
+                Only its polygons are used.
+            crop (bool, optional): Also crop the raster to the bounding box of the geometry, by default True.
+            all_touched (bool, optional): Keep every pixel touched by the geometry, not only the pixels whose
+                center is inside, by default False.
+
+        Returns:
+            Raster: The raster itself, to chain calls.
+
+        Raises:
+            TypeError: If ``geometry`` is not a geometry.
+            ValueError: If the geometry has no polygon, if it does not intersect the raster, or if the raster is
+                not georeferenced.
+
+        Examples:
+            >>> area = {"type": "Polygon", "coordinates": [[(6.8, 45.8), (6.9, 45.8), (6.85, 45.9), (6.8, 45.8)]]}
+            >>> raster.clip(area)
+
+        """
+        if self.crs is None or self.transform is None:
+            msg = "The raster has no CRS or transform: it cannot be clipped."
+            raise ValueError(msg)
+        shapes = polygons(to_geometry(geometry))
+        if not shapes:
+            msg = "The geometry has no Polygon or MultiPolygon to clip with."
+            raise ValueError(msg)
+
+        to_crs = Transformer.from_crs("EPSG:4326", self.crs, always_xy=True)
+        west, _, east, _ = self.bounds or (0, 0, 0, 0)
+        world_width = _world_width(self.crs)
+
+        def _project(lon: np.ndarray, lat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            if CRS.from_user_input(self.crs).is_geographic:
+                x, y = np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64)
+            else:
+                x, y = to_crs.transform(lon, np.clip(lat, -MAX_MERCATOR_LATITUDE, MAX_MERCATOR_LATITUDE))
+                x = np.asarray(x)
+            # A raster crossing the antimeridian extends beyond the edge of the world: move the points there.
+            if world_width is not None and east > world_width / 2:
+                x = np.where(x < west, x + world_width, x)
+            return x, np.asarray(y)
+
+        projected = [transform_geometry(shape, _project) for shape in shapes]
+
+        if crop:
+            min_x, min_y, max_x, max_y = geometry_bounds({"type": "GeometryCollection", "geometries": projected})
+            window = (
+                from_bounds(min_x, min_y, max_x, max_y, self.transform)
+                .round_offsets(op="floor")
+                .round_lengths(op="ceil")
+            )
+            try:
+                window = window.intersection(Window.from_slices((0, self.height), (0, self.width)))
+            except WindowError as e:
+                msg = "The geometry does not intersect the raster."
+                raise ValueError(msg) from e
+            row, col = int(window.row_off), int(window.col_off)
+            height, width = int(np.ceil(window.height)), int(np.ceil(window.width))
+            transform = self.transform * Affine.translation(col, row)
+            self.meta["transform"] = transform
+            self.data = self._data[row : row + height, col : col + width]
+
+        outside = geometry_mask(
+            projected, out_shape=self._data.shape, transform=self.transform, all_touched=all_touched
+        )
+        if outside.all():
+            msg = "The geometry does not cover any pixel of the raster."
+            raise ValueError(msg)
+        if self.nodata is None:
+            self.meta["nodata"] = default_nodata(self._data.dtype)
+        data = self._data.copy()
+        data[outside] = self.nodata
         self.data = data
         return self
 

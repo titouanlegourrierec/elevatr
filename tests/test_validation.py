@@ -45,8 +45,7 @@ def test_validate_bbox_rejects_wrong_types(locations: object) -> None:
         ((0, 0, 1, float("nan")), "finite"),
         ((-181, 0, 1, 1), "Longitudes"),
         ((0, -91, 1, 1), "Latitudes"),
-        ((170, 0, -170, 1), "antimeridian"),
-        ((1, 0, 1, 1), "min_lon"),
+        ((1, 0, 1, 1), "min_lon and max_lon must be different"),
         ((0, 1, 1, 0), "min_lat"),
     ],
 )
@@ -54,6 +53,11 @@ def test_validate_bbox_rejects_invalid_values(locations: tuple[float, ...], matc
     """Out of range, inverted or degenerate boxes raise a ValueError with a clear message."""
     with pytest.raises(ValueError, match=match):
         validate_bbox(locations)
+
+
+def test_validate_bbox_accepts_antimeridian_boxes() -> None:
+    """min_lon > max_lon is a box crossing the antimeridian."""
+    assert validate_bbox((170, 0, -170, 1)) == (170.0, 0.0, -170.0, 1.0)
 
 
 @pytest.mark.parametrize("zoom", [0, 7, 14, np.int64(5)])

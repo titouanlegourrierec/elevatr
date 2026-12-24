@@ -4,6 +4,7 @@
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from _helpers import TILE_PIXELS, tile_bounds, write_tile
 
@@ -173,3 +174,84 @@ class TestConfirmation:
         monkeypatch.setattr("elevatr._core._is_interactive", lambda: False)
         elv.get_elev_raster(BBOX, ZOOM, verbose=False)
         assert len(fake_download) == 2
+
+
+TRIANGLE = {
+    "type": "Polygon",
+    "coordinates": [[(-124.5, 37.5), (-122.0, 37.5), (-123.25, 38.0), (-124.5, 37.5)]],
+}
+
+
+class TestGeometries:
+    """Geometries can replace the bounding box, and clip the raster."""
+
+    def test_geometry_uses_its_bounding_box(self, tmp_path: Path, fake_download: list[str]) -> None:
+        """A polygon downloads the tiles of its bounding box; clip='bbox' does not mask anything."""
+        raster = elv.get_elev_raster(TRIANGLE, ZOOM, cache_folder=tmp_path, verbose=False)
+        expected = elv.get_elev_raster(BBOX, ZOOM, cache_folder=tmp_path, verbose=False)
+        assert len(fake_download) == 4
+        assert raster.bounds == expected.bounds
+        np.testing.assert_array_equal(raster.data, expected.data)
+
+    def test_clip_geometry_masks_outside_pixels(self, tmp_path: Path, fake_download: list[str]) -> None:  # noqa: ARG002
+        """With clip='geometry', the pixels outside the polygon are nodata."""
+        raster = elv.get_elev_raster(TRIANGLE, ZOOM, clip="geometry", cache_folder=tmp_path, verbose=False)
+        masked = raster.to_numpy(masked=True)
+        assert np.ma.getmaskarray(masked)[0, 0]  # top-left corner, outside the triangle
+        assert not np.ma.getmaskarray(masked)[-1, raster.width // 2]  # bottom center, inside
+
+    def test_numpy_bbox_is_accepted(self, tmp_path: Path, fake_download: list[str]) -> None:  # noqa: ARG002
+        """A NumPy array works like a tuple."""
+        raster = elv.get_elev_raster(np.array(BBOX), ZOOM, cache_folder=tmp_path, verbose=False)
+        assert raster.data.size > 0
+
+    def test_clip_geometry_needs_a_polygon(self, fake_download: list[str]) -> None:
+        """clip='geometry' with a bounding box or a line is an error, raised before downloading."""
+        line = {"type": "LineString", "coordinates": [(-124.5, 37.5), (-122.0, 38.0)]}
+        for locations in (BBOX, line):
+            with pytest.raises(ValueError, match="Polygon"):
+                elv.get_elev_raster(locations, ZOOM, clip="geometry", verbose=False)
+        assert fake_download == []
+
+    def test_invalid_locations(self) -> None:
+        """Neither a box nor a geometry: the error mentions both."""
+        with pytest.raises(TypeError, match="geometry"):
+            elv.get_elev_raster("France", ZOOM, verbose=False)
+
+
+class TestAntimeridian:
+    """Boxes with min_lon > max_lon cross the antimeridian."""
+
+    def test_raster_is_continuous_across_the_antimeridian(self, tmp_path: Path, fake_download: list[str]) -> None:
+        """The tiles from both edges of the world are placed side by side."""
+        raster = elv.get_elev_raster((179.0, 1.0, -179.0, 2.0), 3, cache_folder=tmp_path, verbose=False)
+        assert sorted(fake_download)[0].endswith("/3/0/3.tif")
+        assert sorted(fake_download)[1].endswith("/3/7/3.tif")
+        assert raster.bounds is not None
+        west, _, east, _ = raster.bounds
+        half_world = 20037508.342789244
+        assert west < half_world < east
+        # Tile 7 (values >= 700) on the left, tile 0 (values < 700) on the right.
+        assert raster.data[0, 0] >= 700
+        assert raster.data[0, -1] < 700
+
+    def test_same_tile_on_both_sides_at_zoom_0(self, tmp_path: Path, fake_download: list[str]) -> None:
+        """At zoom 0 the only tile is used twice, and downloaded once."""
+        raster = elv.get_elev_raster((170.0, 1.0, -170.0, 2.0), 0, cache_folder=tmp_path, verbose=False)
+        assert len(fake_download) == 1
+        assert raster.bounds is not None
+        assert raster.bounds[2] > 20037508.342789244
+
+    def test_reprojection_to_wgs84(self, tmp_path: Path, fake_download: list[str]) -> None:  # noqa: ARG002
+        """The raster can be reprojected, and keeps longitudes beyond 180°."""
+        raster = elv.get_elev_raster(
+            (179.0, 1.0, -179.0, 2.0), 5, crs="EPSG:4326", cache_folder=tmp_path, verbose=False
+        )
+        assert raster.bounds is not None
+        assert raster.bounds[0] < 180 < raster.bounds[2]
+        assert raster.to_numpy(masked=True).count() > 0
+
+    def test_very_wide_boxes_warn(self, tmp_path: Path, fake_download: list[str]) -> None:  # noqa: ARG002
+        """A box wider than 180° is probably a swapped min_lon / max_lon."""
+        with pytest.warns(UserWarning, match="Swap them"):
+            elv.get_elev_raster((10.0, 1.0, -10.0, 2.0), 0, cache_folder=tmp_path, verbose=False)

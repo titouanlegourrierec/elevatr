@@ -1,0 +1,79 @@
+# Copyright (c) 2025 Titouan Le Gourrierec
+"""
+Generate the figures of the examples page, with real data.
+
+Usage::
+
+    uv run python docs/make_figures.py            # every figure
+    uv run python docs/make_figures.py clip_geometry profile
+"""
+
+import math
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import matplotlib as mpl
+
+
+mpl.use("Agg")
+
+import matplotlib.pyplot as plt
+
+import elevatr as elv
+
+
+OUTPUT = Path(__file__).parent / "source" / "_static" / "examples"
+FIGURES: dict[str, Callable[[], None]] = {}
+
+ETNA = {
+    "type": "Polygon",
+    "coordinates": [
+        [(14.995 + 0.19 * math.cos(t * math.pi / 32), 37.751 + 0.15 * math.sin(t * math.pi / 32)) for t in range(65)]
+    ],
+}
+
+
+def figure(function: Callable[[], None]) -> Callable[[], None]:
+    """Register a figure."""
+    FIGURES[function.__name__] = function
+    return function
+
+
+def save(name: str) -> None:
+    """Save the current matplotlib figure."""
+    plt.savefig(OUTPUT / f"{name}.png", dpi=120, bbox_inches="tight", transparent=True)
+    plt.close("all")
+
+
+@figure
+def clip_geometry() -> None:
+    """Mount Etna, masked outside a circle."""
+    raster = elv.get_elev_raster(ETNA, zoom=11, clip="geometry", verbose=False)
+    _, ax = plt.subplots(figsize=(6, 5))
+    raster.show(cmap="terrain", ax=ax)
+    save("clip_geometry")
+
+
+@figure
+def antimeridian() -> None:
+    """Taveuni, across the antimeridian."""
+    raster = elv.get_elev_raster((179.6, -17.3, -179.6, -16.5), zoom=9, verbose=False)
+    _, ax = plt.subplots(figsize=(6, 6))
+    raster.show(cmap="terrain", clip_zero=True, ax=ax)
+    ax.axvline(20037508.34, color="black", linewidth=0.8, linestyle="--")
+    ax.annotate("180°", (20037508.34, ax.get_ylim()[1]), xytext=(4, -14), textcoords="offset points")
+    save("antimeridian")
+
+
+def main(names: list[str]) -> None:
+    """Generate the figures given on the command line, or all of them."""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    elv.settings.ask_confirmation = False
+    for name in names or FIGURES:
+        print(f"Generating {name}...")  # noqa: T201
+        FIGURES[name]()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

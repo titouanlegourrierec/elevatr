@@ -35,7 +35,7 @@ Install :kbd:`elevatr` by running the following command:
 🛠️ How To Use
 --------------
 
-Need a quick start? Check out our `Usage Guide <usage.html>`_ for detailed examples and tips on leveraging :kbd:`elevatr` to its fullest.
+Need a quick start? Check out our `Usage Guide <usage.html>`_ for detailed examples and tips on leveraging :kbd:`elevatr` to its fullest, and the `Examples <examples.html>`_ for every feature.
 
 -----
 
@@ -74,4 +74,5 @@ For more details, read the full MIT License `here <https://opensource.org/licens
 
    documentation
    usage
+   examples
    data
