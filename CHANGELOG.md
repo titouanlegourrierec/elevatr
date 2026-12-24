@@ -60,7 +60,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   larger than before, and its values are exactly those of the tiles.
 - elevatr no longer configures the root logger when imported. Progress messages are still shown with `verbose=True`.
 - The `3d` extra no longer needs `geopandas` and `shapely`; `rioxarray` and `xarray` are no longer dependencies.
-- Python 3.14 is supported, and the minimum versions of the dependencies are lower.
+- Python 3.14 is supported, and the minimum versions of the dependencies are lower. `contourpy`, already needed by
+  matplotlib, is now a direct dependency.
 
 ### Added
 
@@ -73,6 +74,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   its length, ascent and descent, which can be plotted or saved to CSV.
 - `Raster.slope()`, `Raster.aspect()` and `Raster.hillshade()`, computed with distances on the ground whatever the
   CRS, and `Raster.show(hillshade=True)` to draw the shaded relief over the colors.
+- `Raster.contours(interval)` traces contour lines as a GeoJSON FeatureCollection, and can write them to a file.
 - `get_elev_raster(..., source="copernicus")` reads the Copernicus DEM GLO-30 (or GLO-90 with `"copernicus-90"`),
   a homogeneous global surface model. Only the needed part of each tile is read over HTTP.
 - `get_elev_raster(..., resolution=30)` picks the zoom level from the wanted size of a pixel, in meters, and

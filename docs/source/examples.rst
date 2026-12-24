@@ -234,3 +234,32 @@ steep areas with NumPy:
 
     steep = (slope.to_numpy() > 30).mean()
     print(f"{steep:.0%} of the area is steeper than 30°")
+
+Contour lines
+~~~~~~~~~~~~~
+
+:meth:`Raster.contours <elevatr.Raster.contours>` traces contour lines as a GeoJSON FeatureCollection, in WGS84 by
+default, with one MultiLineString per level and its ``elevation`` as a property.
+
+.. code-block:: python
+
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=12)
+    lines = raster.contours(200, file_path="mont_blanc_contours.geojson")  # every 200 m
+    len(lines["features"])  # one feature per level
+
+    # Chosen levels, in the CRS of the raster
+    lines = raster.contours(levels=[1000, 2000, 3000, 4000], crs=None)
+
+Open the file in QGIS, or load it with GeoPandas:
+
+.. code-block:: python
+
+    import geopandas as gpd
+
+    contours = gpd.read_file("mont_blanc_contours.geojson")
+    contours.plot(column="elevation", cmap="terrain")
+
+.. image:: _static/examples/contours.png
+    :width: 600
+    :align: center
+    :alt: Contour lines of the Mont Blanc massif over its shaded relief

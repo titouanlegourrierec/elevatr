@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import numbers
 import shutil
 import warnings
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import matplotlib.pyplot as plt
@@ -23,6 +25,7 @@ from rasterio.transform import Affine, array_bounds
 from rasterio.windows import Window, from_bounds
 
 from ._cache import clear_cache, resolve_cache_folder
+from ._contours import contour_levels, contour_lines, to_feature_collection
 from ._geometry import geometry_bounds, polygons, to_geometry, transform_geometry
 from ._logging import report
 from ._mesh import write_obj
@@ -37,7 +40,7 @@ from ._validation import validate_crs, validate_resampling
 
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Sequence
 
     import matplotlib.colors as mcolors
     from matplotlib.axes import Axes
@@ -485,6 +488,51 @@ class Raster:
             msg = f"altitude must be between 0 and 90 degrees, got {altitude}."
             raise ValueError(msg)
         return self._derived(terrain_hillshade(*self._gradient(z_factor), azimuth=azimuth, altitude=altitude))
+
+    def contours(
+        self,
+        interval: float | None = None,
+        *,
+        levels: Sequence[float] | None = None,
+        crs: object | None = "EPSG:4326",
+        file_path: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """
+        Trace the contour lines of the elevation, as GeoJSON.
+
+        Args:
+            interval (float | None, optional): The spacing of the lines, in meters: every multiple of it within the
+                range of the data. By default, about 10 round values.
+            levels (Sequence[float] | None, optional): The elevations of the lines, instead of ``interval``.
+            crs (object | None, optional): The CRS of the coordinates, by default "EPSG:4326" as GeoJSON requires.
+                None keeps the CRS of the raster.
+            file_path (str | Path | None, optional): Also write the lines to this GeoJSON file.
+
+        Returns:
+            dict[str, Any]: A GeoJSON FeatureCollection with one MultiLineString per level, whose ``elevation``
+                property is the level. Lines stop at missing pixels.
+
+        Raises:
+            TypeError: If ``interval`` or ``levels`` are not numbers.
+            ValueError: If both are given, if ``interval`` is not positive, or if the raster is not georeferenced.
+
+        Examples:
+            >>> lines = raster.contours(100, file_path="contours.geojson")
+            >>> gdf = geopandas.GeoDataFrame.from_features(lines, crs="EPSG:4326")
+
+        """
+        if self.transform is None:
+            msg = "The raster has no transform: its contour lines cannot be placed."
+            raise ValueError(msg)
+        elevation = self._elevation(clip_zero=False)
+        lines = contour_lines(elevation, self.transform, contour_levels(elevation, interval, levels))
+        transform_xy = None
+        if crs is not None and self.crs is not None and validate_crs(crs) != CRS.from_user_input(self.crs):
+            transform_xy = Transformer.from_crs(self.crs, validate_crs(crs), always_xy=True).transform
+        collection = to_feature_collection(lines, transform_xy)
+        if file_path is not None:
+            Path(file_path).write_text(json.dumps(collection), encoding="utf-8")
+        return collection
 
     # ------------------------------------------------------------------ 2D display
 

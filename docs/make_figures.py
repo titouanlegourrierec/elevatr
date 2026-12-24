@@ -111,6 +111,25 @@ def terrain() -> None:
     save("terrain")
 
 
+@figure
+def contours() -> None:
+    """Draw the contour lines of the Mont Blanc massif over its shaded relief."""
+    raster = elv.get_elev_raster((6.75, 45.75, 7.0, 45.95), zoom=12, verbose=False)
+    lines = raster.contours(200, crs=None)
+    _, ax = plt.subplots(figsize=(7, 7))
+    raster.hillshade().show(cmap="gray", ax=ax, show_extras=False)
+    colormap = plt.get_cmap("plasma")
+    low, high = 800, 4800
+    for feature in lines["features"]:
+        level = feature["properties"]["elevation"]
+        color = colormap((level - low) / (high - low))
+        width = 1.2 if level % 1000 == 0 else 0.5
+        for part in feature["geometry"]["coordinates"]:
+            xs, ys = zip(*part, strict=True)
+            ax.plot(xs, ys, color=color, linewidth=width)
+    save("contours")
+
+
 def main(names: list[str]) -> None:
     """Generate the figures given on the command line, or all of them."""
     OUTPUT.mkdir(parents=True, exist_ok=True)
