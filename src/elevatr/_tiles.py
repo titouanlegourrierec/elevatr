@@ -1,177 +1,112 @@
 # Copyright (c) 2025 Titouan Le Gourrierec
-"""Utility functions for tile calculations and coordinate transformations."""
+"""Tile calculations and coordinate transformations for the Web Mercator tile grid."""
 
 import math
 
-import numpy as np
-from pyproj import CRS, Transformer
+from pyproj import Transformer
+
+from ._validation import BBox
 
 
-MAX_LONGITUDE = 180.0
-TILE_SIZE = 0.15  # Tile size in Mo
+# Web Mercator is only defined up to this latitude: the tile grid stops there.
+MAX_MERCATOR_LATITUDE = 85.05112877980659
+# Average size of a terrain tile, in MB.
+TILE_SIZE_MB = 0.15
+
+_WGS84_TO_MERCATOR = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
 
 
-def _lonlat_to_tilenum(lon_deg: float, lat_deg: float, zoom: int) -> tuple[int, int]:
+def _clamp_latitude(lat: float) -> float:
+    return max(-MAX_MERCATOR_LATITUDE, min(MAX_MERCATOR_LATITUDE, lat))
+
+
+def lonlat_to_tile(lon: float, lat: float, zoom: int) -> tuple[int, int]:
     """
-    Convert geographic coordinates (longitude, latitude) to tile numbers at a specific zoom level.
+    Convert geographic coordinates to the indices of the tile that contains them.
+
+    The tile grid is the Slippy Map one: https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames.
+    Latitudes are clamped to the Web Mercator limits and indices to ``[0, 2**zoom - 1]``.
 
     Args:
-        lon_deg (float): Longitude in degrees, ranging from -180 to 180.
-        lat_deg (float): Latitude in degrees, ranging from -90 to 90.
-        zoom (int): Zoom level, a non-negative integer where higher values correspond to more detailed tiles.
+        lon (float): Longitude in degrees, between -180 and 180.
+        lat (float): Latitude in degrees, between -90 and 90.
+        zoom (int): Zoom level.
 
     Returns:
-        tuple[int, int]: A tuple containing the tile numbers along the x-axis and y-axis.
-
-    Notes:
-        - The function uses the Web Mercator projection to map geographic coordinates onto a 2D plane.
-        - Tile indices are clamped to valid ranges: `[0, 2**zoom - 1]`.
-        - The function is based on the Slippy Map tilenames documented here:
-            https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames
+        tuple[int, int]: The tile indices ``(x, y)``.
 
     Examples:
-    >>> lonlat_to_tilenum(0, 0, 2)
-    (2, 2)
-
-    >>> lonlat_to_tilenum(-180, 0, 2)
-    (0, 2)
-
-    >>> lonlat_to_tilenum(180, 85, 4)
-    (15, 0)
-
-    >>> lonlat_to_tilenum(0, -85, 3)
-    (4, 7)
+        >>> lonlat_to_tile(0, 0, 2)
+        (2, 2)
+        >>> lonlat_to_tile(180, 85, 4)
+        (15, 0)
 
     """
-    lon_rad = math.radians(lon_deg)
-    lat_rad = math.radians(lat_deg)
-
-    x = (1 + (lon_rad / math.pi)) / 2
-    y = (1 - (math.asinh(math.tan(lat_rad)) / math.pi)) / 2
+    lat_rad = math.radians(_clamp_latitude(lat))
+    x = (lon + 180.0) / 360.0
+    y = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0
 
     n_tiles = 2**zoom
-
-    xtile = max(0, min(n_tiles - 1, int(x * n_tiles)))
-    ytile = max(0, min(n_tiles - 1, int(y * n_tiles)))
-
-    return xtile, ytile
+    x_tile = min(n_tiles - 1, max(0, int(x * n_tiles)))
+    y_tile = min(n_tiles - 1, max(0, int(y * n_tiles)))
+    return x_tile, y_tile
 
 
-def _get_tile_xy(bbx: tuple[float, float, float, float], zoom: int) -> list[tuple[int, int]]:
+def tiles_for_bbox(bbox: BBox, zoom: int) -> list[tuple[int, int]]:
     """
-    Generate a DataFrame of tile coordinates within a bounding box at a specific zoom level.
+    List the tiles that cover a bounding box.
 
     Args:
-        bbx (tuple): A tuple representing the bounding box with coordinates (xmin, ymin, xmax, ymax).
-            xmin and xmax are the minimum and maximum longitudes, ymin and ymax are the minimum and maximum latitudes.
-        zoom (int): Zoom level, a non-negative integer where higher values correspond to more detailed tiles.
+        bbox (BBox): ``(min_lon, min_lat, max_lon, max_lat)`` in WGS84, already validated.
+        zoom (int): Zoom level.
 
     Returns:
-        list[tuple[int, int]]:
-            A list of (tile_x, tile_y) tuples containing the tile coordinates within the bounding box at the specified
-            zoom level.
-
-    Notes:
-        - The function normalizes the bounding box coordinates to ensure they are within valid ranges.
-        - Tile indices are clamped to valid ranges: `[0, 2**zoom - 1]`.
-        - The function uses the Web Mercator projection to map geographic coordinates onto a 2D plane.
-        - For zoom levels 0 and 1, the function ensures that the tile coordinates are within the valid range for
-        those zoom levels.
+        list[tuple[int, int]]: The ``(x, y)`` indices of the tiles, row by row.
 
     Examples:
-    >>> bbx = (-5.14, 41.33, 9.56, 51.09)
-    >>>_get_tile_xy(bbx, 6)
-       tile_x  tile_y
-    0      31      21
-    1      31      22
-    2      31      23
-    3      32      21
-    4      32      22
-    5      32      23
-    6      33      21
-    7      33      22
-    8      33      23
+        >>> tiles_for_bbox((-5.14, 41.33, 9.56, 51.09), 4)
+        [(7, 5), (8, 5)]
 
     """
-    xmin, ymin, xmax, ymax = bbx
-
-    # Normalize bounding box coordinates
-    xmin, xmax = sorted([xmin, xmax])
-    ymin, ymax = sorted([ymin, ymax])
-    xmin = xmin - 360 if xmin > MAX_LONGITUDE else xmin
-    xmax = xmax - 360 if xmax > MAX_LONGITUDE else xmax
-
-    # Convert to float
-    xmin, ymin, xmax, ymax = float(xmin), float(ymin), float(xmax), float(ymax)
-
-    # Get tile numbers
-    min_tile = _lonlat_to_tilenum(xmin, ymin, zoom)
-    max_tile = _lonlat_to_tilenum(xmax, ymax, zoom)
-    xmin, xmax = min_tile[0], max_tile[0]
-    ymin, ymax = min_tile[1], max_tile[1]
-
-    if ymin > ymax:
-        ymin, ymax = ymax, ymin
-
-    # Generate tile coordinates
-    x_tiles = np.arange(xmin, xmax + 1)
-    y_tiles = np.arange(ymin, ymax + 1)
-    tiles = [(int(x), int(y)) for x in x_tiles for y in y_tiles]
-
-    if zoom == 1:
-        tiles = [t for t in tiles if t[0] < 2 and t[1] < 2]  # noqa: PLR2004
-    elif zoom == 0:
-        tiles = [t for t in tiles if t[0] < 1 and t[1] < 1]
-
-    return tiles
+    min_lon, min_lat, max_lon, max_lat = bbox
+    x_min, y_min = lonlat_to_tile(min_lon, max_lat, zoom)  # top-left corner
+    x_max, y_max = lonlat_to_tile(max_lon, min_lat, zoom)  # bottom-right corner
+    return [(x, y) for y in range(y_min, y_max + 1) for x in range(x_min, x_max + 1)]
 
 
-def _convert_bbox_crs(
-    bbx: tuple[float, float, float, float],
-    crs_from: str,
-    crs_to: str,
-) -> tuple[float, float, float, float]:
+def bbox_to_mercator(bbox: BBox) -> BBox:
     """
-    Convert a bounding box from WGS84 to Web Mercator (EPSG:3857).
+    Convert a WGS84 bounding box to Web Mercator (EPSG:3857).
+
+    Latitudes are clamped to the Web Mercator limits.
 
     Args:
-        bbx (tuple): A tuple representing the bounding box with coordinates in the CRS specified by crs_from.
-            The tuple is in the format (min_x, min_y, max_x, max_y).
-        crs_from (str): The CRS of the bounding box coordinates.
-        crs_to (str): The CRS to convert the bounding box coordinates to.
+        bbox (BBox): ``(min_lon, min_lat, max_lon, max_lat)`` in WGS84.
 
     Returns:
-        tuple: A tuple representing the bounding box with coordinates in the CRS specified by crs_to.
-        The tuple is in the format (min_x, min_y, max_x, max_y).
+        BBox: ``(min_x, min_y, max_x, max_y)`` in meters.
 
     Examples:
-    >>> bbx = (-5.14, 41.33, 9.56, 51.09)
-    >>> _convert_bbox_crs(bbx, "EPSG:4326", "EPSG:3857")
-    (-572182.1826774261, 5061139.118730165, 1064214.3319836953, 6637229.1478071)
+        >>> [round(v) for v in bbox_to_mercator((-5.14, 41.33, 9.56, 51.09))]
+        [-572182, 5061139, 1064214, 6637229]
 
     """
-    crs_from_obj = CRS.from_epsg(int(crs_from.split(":")[1]))
-    crs_to_obj = CRS.from_epsg(int(crs_to.split(":")[1]))
-
-    transformer = Transformer.from_crs(crs_from_obj, crs_to_obj)
-
-    min_x, min_y = transformer.transform(bbx[1], bbx[0])
-    max_x, max_y = transformer.transform(bbx[3], bbx[2])
-
-    return (min_x, min_y, max_x, max_y)
+    min_lon, min_lat, max_lon, max_lat = bbox
+    min_x, min_y = _WGS84_TO_MERCATOR.transform(min_lon, _clamp_latitude(min_lat))
+    max_x, max_y = _WGS84_TO_MERCATOR.transform(max_lon, _clamp_latitude(max_lat))
+    return float(min_x), float(min_y), float(max_x), float(max_y)
 
 
-def _estimate_files_size(bbx: tuple[float, float, float, float], z: int) -> float:
+def estimate_size_gb(bbox: BBox, zoom: int) -> float:
     """
-    Estimate the total file size based on the bounding box and zoom level.
+    Estimate the size of the tiles to download.
 
     Args:
-        bbx (tuple): A tuple representing the bounding box with coordinates (xmin, ymin, xmax, ymax).
-            xmin and xmax are the minimum and maximum longitudes, ymin and ymax are the minimum and maximum latitudes.
-        z (int): Zoom level, a integer between 0 and 14 where higher values correspond to more detailed tiles.
+        bbox (BBox): ``(min_lon, min_lat, max_lon, max_lat)`` in WGS84.
+        zoom (int): Zoom level.
 
     Returns:
-        float: The estimated total file size in Go.
+        float: The estimated size, in GB.
 
     """
-    return len(_get_tile_xy(bbx, z)) * TILE_SIZE / 1024
+    return len(tiles_for_bbox(bbox, zoom)) * TILE_SIZE_MB / 1024
