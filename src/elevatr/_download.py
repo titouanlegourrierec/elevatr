@@ -1,145 +1,189 @@
 # Copyright (c) 2025 Titouan Le Gourrierec
-"""Module for downloading terrain tiles from AWS S3."""
+"""Download of terrain tiles from the AWS Terrain Tiles dataset."""
 
-import logging
+import os
+import tempfile
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from urllib.parse import urlparse
 
 import rasterio
 import requests
+from requests.adapters import HTTPAdapter
 from tqdm import tqdm
+from urllib3.util.retry import Retry
 
-from ._tiles import _get_tile_xy
-
-
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-logger = logging.getLogger(__name__)
+from ._logging import report
+from .exceptions import DownloadError
 
 
 BASE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/geotiff"
-CHUNCK_SIZE = 8192
+CHUNK_SIZE = 1 << 16  # 64 KiB
+IMAGERY_SOURCES_TAG = "imagery_sources"
+
+try:
+    _USER_AGENT = f"elevatr/{version('elevatr')}"
+except PackageNotFoundError:  # pragma: no cover
+    _USER_AGENT = "elevatr"
 
 
-def _get_aws_terrain(
-    bbx: tuple[float, float, float, float],
-    zoom: int,
-    cache_folder: str | Path,
+def tile_url(zoom: int, x: int, y: int) -> str:
+    """
+    Return the URL of a terrain tile.
+
+    Args:
+        zoom (int): Zoom level of the tile.
+        x (int): Column of the tile.
+        y (int): Row of the tile.
+
+    Returns:
+        str: The URL of the tile.
+
+    """
+    return f"{BASE_URL}/{zoom}/{x}/{y}.tif"
+
+
+def make_session(*, pool_size: int, max_retries: int) -> requests.Session:
+    """
+    Create an HTTP session that reuses connections and retries failed requests.
+
+    Args:
+        pool_size (int): Number of connections kept open, at least the number of parallel downloads.
+        max_retries (int): Number of retries on connection errors and on 429 and 5xx responses.
+
+    Returns:
+        requests.Session: The session.
+
+    """
+    retry = Retry(
+        total=max_retries,
+        backoff_factor=0.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}),
+    )
+    adapter = HTTPAdapter(max_retries=retry, pool_connections=pool_size, pool_maxsize=pool_size)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    session.headers["User-Agent"] = _USER_AGENT
+    return session
+
+
+def _parse_imagery_sources(header: str) -> str:
+    """
+    Turn the ``x-amz-meta-x-imagery-sources`` header into a short list of source names.
+
+    Args:
+        header (str): The header, such as ``"gmted/30N060W.tif, etopo1/ETOPO1_Bed_g.tif"``.
+
+    Returns:
+        str: The sorted source names, such as ``"etopo1, gmted"``.
+
+    """
+    sources = {source.split("/")[0].strip() for source in header.split(",")}
+    return ", ".join(sorted(source for source in sources if source))
+
+
+def download_tile(session: requests.Session, url: str, destination: Path, *, timeout: float) -> Path:
+    """
+    Download a tile.
+
+    The tile is first written to a temporary file, then moved to ``destination``: an interrupted download never
+    leaves a corrupt tile in the cache.
+
+    Args:
+        session (requests.Session): The HTTP session.
+        url (str): The URL of the tile.
+        destination (Path): Where to save the tile.
+        timeout (float): Timeout of the request, in seconds.
+
+    Returns:
+        Path: ``destination``.
+
+    Raises:
+        DownloadError: If the request fails or the response is not a GeoTIFF.
+
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=destination.parent, prefix=f"{destination.name}.", suffix=".part")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as file, session.get(url, stream=True, timeout=timeout) as response:
+            response.raise_for_status()
+            content_type = response.headers.get("Content-Type", "")
+            if not content_type.startswith("image/tif"):
+                msg = f"Invalid content type {content_type!r} for {url}"
+                raise DownloadError(msg)
+            imagery_sources = _parse_imagery_sources(response.headers.get("x-amz-meta-x-imagery-sources", ""))
+            for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                file.write(chunk)
+
+        # Keep the imagery sources with the tile, so that cached tiles still know where they come from.
+        try:
+            with rasterio.open(tmp_path, "r+") as dataset:
+                dataset.update_tags(**{IMAGERY_SOURCES_TAG: imagery_sources})
+        except Exception as e:
+            msg = f"The file downloaded from {url} is not a valid GeoTIFF: {e}"
+            raise DownloadError(msg) from e
+
+        tmp_path.replace(destination)
+    except requests.RequestException as e:
+        msg = f"Failed to download {url}: {e}"
+        raise DownloadError(msg) from e
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return destination
+
+
+def download_tiles(
+    tiles: Sequence[tuple[str, Path]],
     *,
     use_cache: bool,
     verbose: bool,
-) -> list[str]:
+    max_workers: int,
+    timeout: float,
+    max_retries: int,
+) -> list[Path]:
     """
-    Download terrain tiles of a specified zoom level within a bounding box from AWS.
+    Download tiles in parallel.
 
     Args:
-        bbx (tuple): A tuple representing the bounding box with coordinates (xmin, ymin, xmax, ymax).
-            xmin and xmax are the minimum and maximum longitudes, ymin and ymax are the minimum and maximum latitudes.
-        zoom (int): Zoom level, a integer between 0 and 14 where higher values correspond to more detailed tiles.
-        cache_folder (str | Path): Path to the folder where tiles will be cached.
-        use_cache (bool): If True, use cached tiles if they exist.
-        verbose (bool): If True, display progress information.
+        tiles (Sequence[tuple[str, Path]]): ``(url, destination)`` of each tile.
+        use_cache (bool): If True, tiles already in the cache are not downloaded again.
+        verbose (bool): If True, show a progress bar.
+        max_workers (int): Number of tiles downloaded in parallel.
+        timeout (float): Timeout of each request, in seconds.
+        max_retries (int): Number of retries of each request.
 
     Returns:
-        list[str]: List of filepaths to the downloaded tiles.
+        list[Path]: The paths of the tiles that were downloaded (not the ones taken from the cache).
+
+    Raises:
+        DownloadError: If a tile cannot be downloaded. The other downloads are cancelled.
 
     """
+    to_download = [(url, path) for url, path in tiles if not (use_cache and path.exists())]
+    if not to_download:
+        report("All tiles retrieved from cache.", verbose=verbose)
+        return []
 
-    def _construct_tile_filename(url: str) -> str:
-        """
-        Generate a cache-friendly filename from a tile URL.
+    for folder in {path.parent for _, path in to_download}:
+        folder.mkdir(parents=True, exist_ok=True)
 
-        Args:
-            url (str): The URL of the tile.
-
-        Returns:
-            str: The constructed filepath for caching the tile.
-
-        """
-        parsed_url = urlparse(url)
-        path_segments = parsed_url.path.split("/")
-        filename = f"{path_segments[-4]}_{path_segments[-3]}_{path_segments[-2]}_{Path(url).name}"
-        return str(Path(cache_folder) / filename)
-
-    def _download_tile(url: str, destination: str) -> str:
-        """
-        Download a tile if it doesn't already exist locally.
-
-        Args:
-            url (str): The URL of the tile to download.
-            destination (str): The local filepath where the tile will be saved.
-
-        Returns:
-            str: The filepath of the downloaded tile.
-
-        Raises:
-            RuntimeError: If the download fails.
-            ValueError: If the downloaded file is not a valid TIF.
-
-        """
+    workers = max(1, min(max_workers, len(to_download)))
+    downloaded: list[Path] = []
+    with (
+        make_session(pool_size=workers, max_retries=max_retries) as session,
+        ThreadPoolExecutor(max_workers=workers) as pool,
+        tqdm(total=len(to_download), desc="Downloading tiles", unit="tile", disable=not verbose) as progress,
+    ):
+        futures = [pool.submit(download_tile, session, url, path, timeout=timeout) for url, path in to_download]
         try:
-            with requests.get(url, stream=True, timeout=10) as response:
-                response.raise_for_status()
-                if "image/tif" not in response.headers.get("Content-Type", ""):
-                    msg = f"Invalid file type for URL {url}"
-                    raise ValueError(msg)
-
-                imagery_sources = response.headers.get("x-amz-meta-x-imagery-sources", "")
-                imagery_sources_set = {source.split("/")[0].strip() for source in imagery_sources.split(",")}
-
-                Path(Path(destination).parent).mkdir(exist_ok=True, parents=True)
-                with Path(destination).open("wb") as file:
-                    file.writelines(response.iter_content(chunk_size=CHUNCK_SIZE))
-
-                # Update the TIF file metadata with imagery sources
-                with rasterio.open(destination, "r+") as dataset:
-                    metadata = dataset.meta.copy()
-                    metadata.update({"imagery_sources": ", ".join(sorted(imagery_sources_set))})
-                    dataset.update_tags(**metadata)
-
-        except requests.RequestException as e:
-            msg = f"Failed to download {url}: {e}"
-            raise RuntimeError(msg) from e
-        else:
-            return destination
-
-    def _filter_cached_and_uncached(urls: list[str]) -> tuple[list[str], list[str]]:
-        """
-        Separate cached and uncached tile URLs.
-
-        Args:
-            urls (list[str]): List of tile URLs.
-
-        Returns:
-            tuple[list[str], list[str]]: A tuple containing two lists - cached filepaths and uncached URLs.
-
-        """
-        cached, uncached = [], []
-        for url in urls:
-            filepath = _construct_tile_filename(url)
-            if Path(filepath).exists() and use_cache:
-                cached.append(filepath)
-            else:
-                uncached.append(url)
-        return cached, uncached
-
-    # Define the base URL and assemble tile URLs
-    tiles = _get_tile_xy(bbx, zoom)
-    urls = [f"{BASE_URL}/{zoom}/{tile[0]}/{tile[1]}.tif" for tile in tiles]
-
-    # Separate cached and uncached tiles
-    cached_files, uncached_urls = _filter_cached_and_uncached(urls)
-
-    if not uncached_urls:
-        if verbose:
-            logger.info("All tiles retrieved from cache.")
-        return cached_files
-
-    # Download uncached tiles
-    downloaded_tiles = cached_files
-    if verbose:
-        uncached_urls = tqdm(uncached_urls, desc="Downloading tiles")
-    for url in uncached_urls:
-        filepath = _construct_tile_filename(url)
-        downloaded_tiles.append(_download_tile(url, filepath))
-
-    return downloaded_tiles
+            for future in as_completed(futures):
+                downloaded.append(future.result())
+                progress.update()
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+    return downloaded
