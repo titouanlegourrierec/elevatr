@@ -45,3 +45,9 @@ venv.bak/
 # Project specific
 draft/
 draft.ipynb
+
+
+# Build and test outputs
+docs/build/
+.coverage
+coverage.xml

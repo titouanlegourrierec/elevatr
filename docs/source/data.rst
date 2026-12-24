@@ -1,10 +1,29 @@
 🌐 Data Sources
 ===============
 
-List of Sources
-----------------
+:kbd:`elevatr` reads two datasets, chosen with the :guilabel:`source` argument of :func:`elevatr.get_elev_raster`:
 
-The underlying data sources are a mix of:
++-----------------------------+------------------------------------+------------------------------------------+
+|                             | ``"aws"`` (default)                | ``"copernicus"`` / ``"copernicus-90"``   |
++=============================+====================================+==========================================+
+| Dataset                     | AWS Terrain Tiles (Mapzen)         | Copernicus DEM GLO-30 / GLO-90           |
++-----------------------------+------------------------------------+------------------------------------------+
+| Resolution                  | Zoom 0 to 14 (78 km to 5 m)        | 30 m / 90 m                              |
++-----------------------------+------------------------------------+------------------------------------------+
+| Coverage                    | Land and sea floor (bathymetry)    | Land only, no data over the sea          |
++-----------------------------+------------------------------------+------------------------------------------+
+| Native CRS                  | EPSG:3857 (Web Mercator)           | EPSG:4326 (WGS84)                        |
++-----------------------------+------------------------------------+------------------------------------------+
+| Kind of model               | Mix of terrain and surface models  | Surface model (buildings and forests     |
+|                             | of varying quality                 | included), homogeneous worldwide         |
++-----------------------------+------------------------------------+------------------------------------------+
+| Access                      | Tiles downloaded to the cache      | Only the needed part is read, no cache   |
++-----------------------------+------------------------------------+------------------------------------------+
+
+AWS Terrain Tiles
+-----------------
+
+The `AWS Terrain Tiles <https://registry.opendata.aws/terrain-tiles/>`__ are a mix of:
 
 - `3DEP <http://nationalmap.gov/elevation.html>`__ : Formerly NED and NED Topobathy in the United States, 10 meters outside of Alaska, 3 meters in select land and territorial water areas.
 - `ArcticDEM <http://nga.maps.arcgis.com/apps/MapSeries/index.html?appid=cf2fba21df7540fb981f8836f2a97e25>`__ : Strips of 5 meter mosaics across all of the land north of 60° latitude, including Alaska, Canada, Greenland, Iceland, Norway, Russia, and Sweden.
@@ -21,7 +40,7 @@ The underlying data sources are a mix of:
 - `SRTM <https://lta.cr.usgs.gov/SRTM>`__: Globally except high latitudes, 30 meters (90 meters nominal quality) in land areas.
 
 Data Sources per Zoom Level
-----------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 +--------+---------------------+--------------------------------------------------+
 | Zoom   | Ocean               | Land                                             |
@@ -55,3 +74,21 @@ Data Sources per Zoom Level
 .. note::
 
    Information about data sources is provided `here <https://github.com/tilezen/joerd/blob/master/docs/data-sources.md>`__.
+
+Copernicus DEM
+--------------
+
+The `Copernicus DEM <https://registry.opendata.aws/copernicus-dem/>`__ is a Digital Surface Model derived from the
+WorldDEM (TanDEM-X mission), in 1° x 1° tiles. GLO-30 has a resolution of 1 arc-second (about 30 m), GLO-90 of 3
+arc-seconds (about 90 m). North of 50°, tiles have fewer columns: :kbd:`elevatr` resamples them to the finest grid.
+Tiles that would only cover the sea do not exist, and a few countries are missing from the public release of GLO-30.
+
+Using the Copernicus DEM requires this attribution:
+
+    © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European
+    Union and ESA; all rights reserved.
+
+.. note::
+
+   For the sea floor, use ``source="aws"``: its tiles include the ETOPO1 bathymetry. GEBCO is not offered, since it
+   has no public tile service: it is distributed as global files of several gigabytes.
