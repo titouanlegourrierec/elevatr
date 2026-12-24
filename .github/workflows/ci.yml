@@ -1,4 +1,4 @@
-# This workflow runs the repo's CI tests.
+# This workflow runs the repo's CI: lint, type checking, tests and package build.
 name: CI
 
 on:
@@ -9,17 +9,59 @@ on:
   schedule:
     - cron: "0 4 * * 1"  # every monday at 04:00 UTC
   workflow_dispatch:
+  workflow_call:  # reused by the publish workflow
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  ci:
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Install elevatr
+        run: uv sync --all-extras --locked
+
+      - name: Cache prek
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/prek/
+          key: prek-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      - name: Run pre-commit checks
+        run: uv run prek run --all-files --show-diff-on-failure
+
+      - name: Type check
+        run: uv run ty check src tests
+
+  test:
     name: Python ${{ matrix.python-version }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         os: [ubuntu-latest]
+        include:
+          - python-version: "3.13"
+            os: macos-latest
+          - python-version: "3.13"
+            os: windows-latest
 
     steps:
       - name: Checkout repo
@@ -28,34 +70,69 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
-          cache-dependency-glob: pyproject.toml
           enable-cache: true
           python-version: ${{ matrix.python-version }}
 
       - name: Install elevatr
-        run: |
-          uv python pin ${{ matrix.python-version }}
-          uv sync --all-extras
-
-      - name: Cache prek
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ~/.cache/prek/
-          key: prek-${{ matrix.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
-
-      - name: Run pre-commit checks
-        run: uv run prek run --all-files --config .pre-commit-config.yaml
-
-      - name: Build and check package
-        run: |
-          uv build
-          uv run twine check --strict dist/*
+        run: uv sync --all-extras --locked
 
       - name: Test code and coverage
-        run: uv run pytest -n auto -s --maxfail=1 --disable-warnings --cov=elevatr --cov-report=xml
+        run: uv run pytest -n auto --cov --cov-report=xml
 
       - name: Upload coverage report
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
         uses: codecov/codecov-action@3f20e214133d0983f9a10f3d63b0faf9241a3daa # v6.0.0
         with:
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  test-lowest:
+    name: Lowest supported dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.10"
+
+      - name: Install elevatr with the lowest versions allowed by pyproject.toml
+        run: |
+          uv venv
+          uv pip install --resolution lowest-direct -e ".[3d]" "pytest>=8" "pytest-xdist>=3"
+
+      - name: Test code
+        run: .venv/bin/python -m pytest -n auto -m "not network"
+
+  build:
+    name: Build package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Build and check package
+        run: |
+          uv build
+          uvx twine check --strict dist/*
+
+      - name: Check that the wheel only contains the elevatr package
+        run: |
+          contents=$(unzip -Z1 dist/*.whl | cut -d/ -f1 | sort -u)
+          echo "$contents"
+          test "$(echo "$contents" | grep -cv -e '^elevatr$' -e '^elevatr-.*\.dist-info$')" -eq 0
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
